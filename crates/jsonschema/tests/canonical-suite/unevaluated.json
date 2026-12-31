@@ -3704,5 +3704,90 @@
       {"data": {"b": 1, "c": 1}, "valid": true},
       {"data": {"a": 1}, "valid": false}
     ]
+  },
+  {
+    "description": "raw: alternatives leading back to their own definition keep the document raw",
+    "schema": {
+      "$defs": {"loop": {"anyOf": [{"$ref": "#/$defs/loop"}], "unevaluatedItems": {"type": "string"}}},
+      "$ref": "#/$defs/loop"
+    },
+    "expected": {
+      "$defs": {"loop": {"anyOf": [{"$ref": "#/$defs/loop"}], "unevaluatedItems": {"type": "string"}}},
+      "$ref": "#/$defs/loop"
+    },
+    "kind": "raw",
+    "tests": [
+      {"data": ["a"], "valid": true},
+      {"data": [1], "valid": false}
+    ]
+  },
+  {
+    "description": "ir: alternatives that each evaluate every key need no case for the keys one of them names",
+    "schema": {
+      "anyOf": [
+        {"properties": {"a": true}, "unevaluatedProperties": {"type": "integer"}},
+        {"additionalProperties": {"type": "string"}}
+      ],
+      "unevaluatedProperties": false
+    },
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {"type": ["null", "boolean", "number", "string", "array"]},
+        {"type": "object", "additionalProperties": {"type": "string"}},
+        {"type": "object", "additionalProperties": {"type": "integer"}, "properties": {"a": true}}
+      ]
+    },
+    "tests": [
+      {"data": {"a": "x", "b": 1}, "valid": true},
+      {"data": {"b": "x"}, "valid": true},
+      {"data": {"b": null}, "valid": false}
+    ]
+  },
+  {
+    "description": "ir: alternatives that each evaluate every key need no case for the keys an allOf branch names",
+    "schema": {
+      "anyOf": [
+        {"allOf": [{"properties": {"a": true}}, {"additionalProperties": {"type": "integer"}}]},
+        {"additionalProperties": {"type": "string"}}
+      ],
+      "unevaluatedProperties": false
+    },
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {"type": ["null", "boolean", "number", "string", "array"]},
+        {"type": "object", "additionalProperties": {"type": "integer"}},
+        {"type": "object", "additionalProperties": {"type": "string"}}
+      ]
+    },
+    "tests": [
+      {"data": {"a": 1}, "valid": true},
+      {"data": {"a": "x"}, "valid": true},
+      {"data": {"a": 1, "b": "x"}, "valid": false}
+    ]
+  },
+  {
+    "description": "ir: alternatives that each evaluate every item need no case",
+    "schema": {
+      "anyOf": [
+        {"prefixItems": [{"type": "integer"}], "unevaluatedItems": {"type": "integer"}},
+        {"items": {"type": "string"}}
+      ],
+      "unevaluatedItems": false
+    },
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {"type": ["null", "boolean", "number", "string", "object"]},
+        {"type": "array", "items": {"type": "integer"}},
+        {"type": "array", "items": {"type": "string"}}
+      ]
+    },
+    "tests": [
+      {"data": [1, 2], "valid": true},
+      {"data": ["a", "b"], "valid": true},
+      {"data": [1, "b"], "valid": false}
+    ]
   }
 ]

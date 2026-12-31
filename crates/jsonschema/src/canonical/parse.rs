@@ -1,5 +1,5 @@
 //! Parsing schema documents into structural IR; anything not modeled stays `Raw`.
-use std::{borrow::Cow, cell::OnceCell, collections::BTreeSet, ops::Deref, sync::Arc};
+use std::{borrow::Cow, cell::OnceCell, collections::BTreeSet, ops::Deref, rc::Rc, sync::Arc};
 
 use ahash::{AHashMap, AHashSet};
 
@@ -21,7 +21,13 @@ use crate::{
         },
         keywords::{self, AppliedTo, ReferenceKeyword},
         negate,
-        parse::schema_objects::{Isolation, Purpose},
+        parse::{
+            evaluated::{
+                evaluated_beside, evaluated_by, target_of, Arrival, EvaluatedItems,
+                EvaluatedProperties, ReadTargets, ReferenceReads, Target,
+            },
+            schema_objects::{Isolation, Purpose},
+        },
         rename, CanonicalizationError, DefinitionMap, CANONICAL_REFERENCE_PREFIX,
         ROOT_DEFINITION_KEY,
     },
@@ -30,6 +36,7 @@ use crate::{
 };
 
 pub(crate) mod branches;
+mod evaluated;
 pub(crate) mod schema_objects;
 
 /// Root IR plus every symbolic `$ref` target parsed during canonicalization.
@@ -4260,7 +4267,7 @@ fn finite_pattern_keys(pattern: &str, ctx: &CanonicalizationContext) -> Option<V
 /// Whether an in-place applicator sits here that no cover reads. `anyOf`/`oneOf` are absent because
 /// the cover takes their branches where those agree and [`split_conditionals`] spreads them over
 /// their cases otherwise, as it does `dependentSchemas` and `if`/`then`/`else`. `allOf` is absent:
-/// every branch must pass, so [`property_cover`] can read its contribution off the document. `not`
+/// every branch must pass, so [`evaluated_beside`] can read its contribution off the document. `not`
 /// is absent too: it succeeds only when its subschema fails, and a failure annotates nothing.
 fn has_unresolved_applicator(map: &Map<String, Value>, draft: Draft) -> bool {
     map.contains_key("dependencies") || has_dynamic_reference(map, draft)
@@ -4526,24 +4533,18 @@ struct Skipped {
 }
 
 /// What the node evaluates without its conditionals; a conditional reaching no further keeps no case.
-struct Covers {
-    property: PropertyCover,
-    item: ItemCover,
+struct Covers<'v> {
+    property: EvaluatedProperties<'v>,
+    item: EvaluatedItems,
 }
 
-impl Covers {
+impl Covers<'_> {
     /// Whether a body reaching `property` and `item` evaluates nothing this node does not already.
-    fn already_reaches(&self, property: &PropertyCover, item: &ItemCover) -> bool {
+    fn already_reaches(&self, property: &EvaluatedProperties<'_>, item: &EvaluatedItems) -> bool {
         let properties = self.property.everything
             || (!property.everything
-                && property
-                    .keys
-                    .iter()
-                    .all(|key| self.property.keys.contains(key))
-                && property
-                    .patterns
-                    .iter()
-                    .all(|pattern| self.property.patterns.contains(pattern)));
+                && property.keys.is_subset(&self.property.keys)
+                && property.patterns.is_subset(&self.property.patterns));
         let items = self.item.everything || (!item.everything && item.prefix <= self.item.prefix);
         properties && items
     }
@@ -4552,33 +4553,26 @@ impl Covers {
 /// The keys and indices `body` evaluates with nothing inside it split, left empty where `base`
 /// already reaches all of them; `None` where the instance decides them, as under a conditional of
 /// its own.
-fn body_covers(
-    body: &Value,
-    base: &Covers,
-    ctx: &CanonicalizationContext,
-    scope: &Scope<'_>,
-    walk: &mut ReferenceWalk,
-) -> Result<Option<(PropertyCover, ItemCover)>, CanonicalizationError> {
-    let hoisted = walk.hoisted;
-    walk.hoisted = false;
-    let mut property = PropertyCover::default();
-    let mut item = ItemCover::default();
-    let properties = if base.property.everything {
-        Ok(Some(()))
+fn body_covers<'v>(
+    body: &'v Value,
+    base: &Covers<'_>,
+    scope: &Scope<'v>,
+    reads: &mut ReferenceReads,
+) -> Result<Option<(EvaluatedProperties<'v>, EvaluatedItems)>, CanonicalizationError> {
+    let property = if base.property.everything {
+        Some(EvaluatedProperties::default())
     } else {
-        property_cover(body, ctx, scope, walk, &mut property)
+        evaluated_by(body, scope, reads)?
     };
-    let items = match &properties {
-        Ok(Some(())) if base.item.everything => Ok(Some(())),
-        Ok(Some(())) => item_cover(body, ctx, scope, walk, &mut item),
-        _ => Ok(None),
-    };
-    walk.hoisted = hoisted;
-    if properties?.is_none() || items?.is_none() {
+    let Some(property) = property else {
         return Ok(None);
-    }
-    property.normalize();
-    Ok(Some((property, item)))
+    };
+    let item = if base.item.everything {
+        Some(EvaluatedItems::default())
+    } else {
+        evaluated_by(body, scope, reads)?
+    };
+    Ok(item.map(|item| (property, item)))
 }
 
 /// Whether `body` running leaves the evaluated keys and indices exactly as they were.
@@ -4586,171 +4580,263 @@ fn body_covers(
 /// A body with conditionals of its own has no cover to read, so it never returns `true`.
 fn reaches_nothing_new(
     body: &Value,
-    base: &Covers,
-    ctx: &CanonicalizationContext,
+    base: &Covers<'_>,
     scope: &Scope<'_>,
-    walk: &mut ReferenceWalk,
+    reads: &mut ReferenceReads,
 ) -> Result<bool, CanonicalizationError> {
-    Ok(body_covers(body, base, ctx, scope, walk)?
+    Ok(body_covers(body, base, scope, reads)?
         .is_some_and(|(property, item)| base.already_reaches(&property, &item)))
 }
 
-/// The conditionals on `map`, its `allOf` branches and its `$ref` target, recursively; `scoped`
-/// marks a base other than the split node's and `node_level` the split node itself, whose own
-/// conditional keywords the variants lose. One reaching no further than `base` is left out and
-/// recorded in `skipped` instead. `None` where one cannot be copied or read.
-fn applied_conditionals(
+/// Where the conditionals are collected from, last first.
+enum ConditionalStep<'v, 'a> {
+    Schema {
+        schema: &'v Value,
+        scope: Rc<Scope<'a>>,
+        scoped: bool,
+    },
+    Reference {
+        reference: &'v str,
+        scope: Rc<Scope<'a>>,
+        scoped: bool,
+    },
+    /// Everything below the definition was read.
+    Leave(&'v Value),
+}
+
+/// The conditionals of a schema, its `allOf` branches and its `$ref` target.
+struct AppliedConditionals<'v, 'a, 'b> {
+    base: &'b Covers<'b>,
+    reads: &'b mut ReferenceReads,
+    skipped: &'b mut Skipped,
+    out: Vec<Conditional>,
+    steps: Vec<ConditionalStep<'v, 'a>>,
+}
+
+/// The conditionals that apply beside `map`, the split node itself; `None` where one cannot be
+/// copied or read.
+fn conditionals_of_node(
     map: &Map<String, Value>,
-    ctx: &CanonicalizationContext,
     scope: &Scope<'_>,
-    walk: &mut ReferenceWalk,
-    scoped: bool,
-    base: &Covers,
-    node_level: bool,
+    reads: &mut ReferenceReads,
+    base: &Covers<'_>,
     skipped: &mut Skipped,
-    out: &mut Vec<Conditional>,
-) -> Result<Option<()>, CanonicalizationError> {
-    if let Some(Value::Object(entries)) = map.get("dependentSchemas") {
-        for (key, consequent) in entries {
-            if !hoistable(consequent, scoped, scope.draft()) {
+) -> Result<Option<Vec<Conditional>>, CanonicalizationError> {
+    let mut applied = AppliedConditionals::new(base, reads, skipped);
+    if !applied.read(map, &Rc::new(scope.clone()), false, true)? {
+        return Ok(None);
+    }
+    applied.collect()
+}
+
+/// The conditionals that apply where `body` runs, on the same terms as [`conditionals_of_node`].
+fn conditionals_of_body(
+    body: &Value,
+    scope: &Scope<'_>,
+    reads: &mut ReferenceReads,
+    base: &Covers<'_>,
+    skipped: &mut Skipped,
+) -> Result<Option<Vec<Conditional>>, CanonicalizationError> {
+    let mut applied = AppliedConditionals::new(base, reads, skipped);
+    applied.steps.push(ConditionalStep::Schema {
+        schema: body,
+        scope: Rc::new(scope.clone()),
+        scoped: false,
+    });
+    applied.collect()
+}
+
+impl<'v, 'a: 'v, 'b> AppliedConditionals<'v, 'a, 'b> {
+    fn new(base: &'b Covers<'b>, reads: &'b mut ReferenceReads, skipped: &'b mut Skipped) -> Self {
+        Self {
+            base,
+            reads,
+            skipped,
+            out: Vec::new(),
+            steps: Vec::new(),
+        }
+    }
+
+    /// A definition holds under every reference to it at once, so its conditionals are collected
+    /// once.
+    fn collect(mut self) -> Result<Option<Vec<Conditional>>, CanonicalizationError> {
+        let mut targets = ReadTargets::default();
+        while let Some(step) = self.steps.pop() {
+            let is_readable = match step {
+                ConditionalStep::Schema {
+                    schema,
+                    scope,
+                    scoped,
+                } => match schema {
+                    Value::Bool(_) => true,
+                    Value::Object(map) => match scope.in_subresource(schema)? {
+                        Some(scope) => {
+                            let scoped = scoped || map.contains_key("$id");
+                            self.read(map, &Rc::new(scope), scoped, false)?
+                        }
+                        None => false,
+                    },
+                    Value::Null | Value::Number(_) | Value::String(_) | Value::Array(_) => false,
+                },
+                ConditionalStep::Reference {
+                    reference,
+                    scope,
+                    scoped,
+                } => match target_of(reference, &scope)? {
+                    Target::Boolean => true,
+                    Target::Unreadable => false,
+                    Target::Keywords(target, map, target_scope) => {
+                        let scoped =
+                            scoped || target_scope.base_uri().as_str() != scope.base_uri().as_str();
+                        match targets.arrive(target, self.reads) {
+                            Arrival::Read => {
+                                self.steps.push(ConditionalStep::Leave(target));
+                                self.read(map, &Rc::new(target_scope), scoped, false)?
+                            }
+                            Arrival::Skip => true,
+                            Arrival::Stop => false,
+                        }
+                    }
+                },
+                ConditionalStep::Leave(target) => {
+                    targets.leave(target);
+                    true
+                }
+            };
+            if !is_readable {
                 return Ok(None);
             }
-            // Whether it ran cannot change the cover, so it needs no case of its own.
-            if reaches_nothing_new(consequent, base, ctx, scope, walk)? {
-                skipped.any = true;
-                // Only the node's own conditionals are stripped from the variants; one inside a
-                // branch or a target stays where it is.
+        }
+        Ok(Some(self.out))
+    }
+
+    /// Collect the conditionals of `map` itself; `false` where one cannot be copied. `scoped` marks a
+    /// base other than the split node's and `node_level` the split node itself, whose own conditional
+    /// keywords the variants lose. One reaching no further than `base` is left out and recorded in
+    /// `skipped` instead.
+    fn read(
+        &mut self,
+        map: &'v Map<String, Value>,
+        scope: &Rc<Scope<'a>>,
+        scoped: bool,
+        node_level: bool,
+    ) -> Result<bool, CanonicalizationError> {
+        if let Some(Value::Object(entries)) = map.get("dependentSchemas") {
+            for (key, consequent) in entries {
+                if !hoistable(consequent, scoped, scope.draft()) {
+                    return Ok(false);
+                }
+                // Whether it ran cannot change the cover, so it needs no case of its own.
+                if reaches_nothing_new(consequent, self.base, scope, self.reads)? {
+                    self.skipped.any = true;
+                    // Only the node's own conditionals are stripped from the variants; one inside a
+                    // branch or a target stays where it is.
+                    if node_level {
+                        self.skipped.included.push(
+                            json!({ "dependentSchemas": { key.clone(): consequent.clone() } }),
+                        );
+                    }
+                    continue;
+                }
+                self.out.push(Conditional::Dependency {
+                    key: key.clone(),
+                    consequent: consequent.clone(),
+                });
+            }
+        }
+        if let Some(condition) = map.get("if") {
+            let bodies = [Some(condition), map.get("then"), map.get("else")];
+            if !bodies
+                .into_iter()
+                .flatten()
+                .all(|body| hoistable(body, scoped, scope.draft()))
+            {
+                return Ok(false);
+            }
+            // The condition annotates too where it holds, so it is checked beside the bodies. Where
+            // every way it can go reaches what the node already does, it needs no case of its own.
+            let mut neutral = true;
+            for body in bodies.into_iter().flatten() {
+                if !reaches_nothing_new(body, self.base, scope, self.reads)? {
+                    neutral = false;
+                    break;
+                }
+            }
+            if neutral {
+                self.skipped.any = true;
                 if node_level {
-                    skipped
-                        .included
-                        .push(json!({ "dependentSchemas": { key.clone(): consequent.clone() } }));
+                    let mut kept = Map::new();
+                    for keyword in ["if", "then", "else"] {
+                        if let Some(value) = map.get(keyword) {
+                            kept.insert(keyword.to_string(), value.clone());
+                        }
+                    }
+                    self.skipped.included.push(Value::Object(kept));
+                }
+            } else {
+                self.out.push(Conditional::Condition(IfThenElse {
+                    condition: condition.clone(),
+                    then: map.get("then").cloned(),
+                    otherwise: map.get("else").cloned(),
+                }));
+            }
+        }
+        for (keyword, exclusive) in [("anyOf", false), ("oneOf", true)] {
+            let Some(Value::Array(branches)) = map.get(keyword) else {
+                continue;
+            };
+            let mut covers = Vec::with_capacity(branches.len());
+            for branch in branches {
+                covers.push(body_covers(branch, self.base, scope, self.reads)?);
+            }
+            // Branches reaching the same keys and indices leave the covers to read them in place.
+            let agreeing = covers.iter().all(Option::is_some)
+                && covers.windows(2).all(|pair| pair[0] == pair[1]);
+            // Branches reaching no further than the node cannot change which keys count as evaluated.
+            let neutral = covers.iter().all(|cover| {
+                cover
+                    .as_ref()
+                    .is_some_and(|(property, item)| self.base.already_reaches(property, item))
+            });
+            if agreeing || neutral {
+                // Agreement leaves out a side the node already reaches, so read past it whenever neutral.
+                self.skipped.any |= neutral;
+                if node_level {
+                    let mut kept = Map::new();
+                    kept.insert(keyword.to_string(), Value::Array(branches.clone()));
+                    self.skipped.included.push(Value::Object(kept));
                 }
                 continue;
             }
-            out.push(Conditional::Dependency {
-                key: key.clone(),
-                consequent: consequent.clone(),
+            if !branches
+                .iter()
+                .all(|branch| hoistable(branch, scoped, scope.draft()))
+            {
+                return Ok(false);
+            }
+            self.out.push(Conditional::Alternatives {
+                exclusive,
+                branches: branches.clone(),
             });
         }
-    }
-    if let Some(condition) = map.get("if") {
-        let bodies = [Some(condition), map.get("then"), map.get("else")];
-        if !bodies
-            .into_iter()
-            .flatten()
-            .all(|body| hoistable(body, scoped, scope.draft()))
-        {
-            return Ok(None);
+        if let Some(Value::String(reference)) = map.get("$ref") {
+            self.steps.push(ConditionalStep::Reference {
+                reference,
+                scope: Rc::clone(scope),
+                scoped,
+            });
         }
-        // The condition annotates too where it holds, so it is checked beside the bodies. Where
-        // every way it can go reaches what the node already does, it needs no case of its own.
-        let mut neutral = true;
-        for body in bodies.into_iter().flatten() {
-            if !reaches_nothing_new(body, base, ctx, scope, walk)? {
-                neutral = false;
-                break;
+        if let Some(Value::Array(branches)) = map.get("allOf") {
+            for schema in branches.iter().rev() {
+                self.steps.push(ConditionalStep::Schema {
+                    schema,
+                    scope: Rc::clone(scope),
+                    scoped,
+                });
             }
         }
-        if neutral {
-            skipped.any = true;
-            if node_level {
-                let mut kept = Map::new();
-                for keyword in ["if", "then", "else"] {
-                    if let Some(value) = map.get(keyword) {
-                        kept.insert(keyword.to_string(), value.clone());
-                    }
-                }
-                skipped.included.push(Value::Object(kept));
-            }
-        } else {
-            out.push(Conditional::Condition(IfThenElse {
-                condition: condition.clone(),
-                then: map.get("then").cloned(),
-                otherwise: map.get("else").cloned(),
-            }));
-        }
+        Ok(true)
     }
-    for (keyword, exclusive) in [("anyOf", false), ("oneOf", true)] {
-        let Some(Value::Array(branches)) = map.get(keyword) else {
-            continue;
-        };
-        let mut covers = Vec::with_capacity(branches.len());
-        for branch in branches {
-            covers.push(body_covers(branch, base, ctx, scope, walk)?);
-        }
-        // Branches reaching the same keys and indices leave the covers to read them in place.
-        let agreeing =
-            covers.iter().all(Option::is_some) && covers.windows(2).all(|pair| pair[0] == pair[1]);
-        // Branches reaching no further than the node cannot change which keys count as evaluated.
-        let neutral = covers.iter().all(|cover| {
-            cover
-                .as_ref()
-                .is_some_and(|(property, item)| base.already_reaches(property, item))
-        });
-        if agreeing || neutral {
-            // Agreement leaves out a side the node already reaches, so read past it whenever neutral.
-            skipped.any |= neutral;
-            if node_level {
-                let mut kept = Map::new();
-                kept.insert(keyword.to_string(), Value::Array(branches.clone()));
-                skipped.included.push(Value::Object(kept));
-            }
-            continue;
-        }
-        if !branches
-            .iter()
-            .all(|branch| hoistable(branch, scoped, scope.draft()))
-        {
-            return Ok(None);
-        }
-        out.push(Conditional::Alternatives {
-            exclusive,
-            branches: branches.clone(),
-        });
-    }
-    if let Some(Value::Array(branches)) = map.get("allOf") {
-        for branch in branches {
-            let Some(()) =
-                branch_conditionals(branch, ctx, scope, walk, scoped, base, skipped, out)?
-            else {
-                return Ok(None);
-            };
-        }
-    }
-    if let Some(Value::String(reference)) = map.get("$ref") {
-        let document_base = scope.base_uri();
-        let Some(()) = read_reference(reference, scope, walk, |map, target, walk| {
-            let scoped = scoped || target.base_uri().as_str() != document_base.as_str();
-            applied_conditionals(map, ctx, target, walk, scoped, base, false, skipped, out)
-        })?
-        else {
-            return Ok(None);
-        };
-    }
-    Ok(Some(()))
-}
-
-/// [`applied_conditionals`] of a branch, after the scope shift its own `$id` may cause.
-fn branch_conditionals(
-    branch: &Value,
-    ctx: &CanonicalizationContext,
-    scope: &Scope<'_>,
-    walk: &mut ReferenceWalk,
-    scoped: bool,
-    base: &Covers,
-    skipped: &mut Skipped,
-    out: &mut Vec<Conditional>,
-) -> Result<Option<()>, CanonicalizationError> {
-    let map = match branch {
-        Value::Bool(_) => return Ok(Some(())),
-        Value::Object(map) => map,
-        Value::Null | Value::Number(_) | Value::String(_) | Value::Array(_) => return Ok(None),
-    };
-    let Some(scope) = scope.in_subresource(branch)? else {
-        return Ok(None);
-    };
-    let scoped = scoped || map.contains_key("$id");
-    applied_conditionals(map, ctx, &scope, walk, scoped, base, false, skipped, out)
 }
 
 /// A body that ran: the subschema it contributes and the conditionals inside it.
@@ -4769,10 +4855,9 @@ impl Ran {
 /// `None` where a branch or target inside the body cannot be read.
 fn run_once(
     body: Option<&Value>,
-    ctx: &CanonicalizationContext,
     scope: &Scope<'_>,
-    walk: &mut ReferenceWalk,
-    base: &Covers,
+    reads: &mut ReferenceReads,
+    base: &Covers<'_>,
     skipped: &mut Skipped,
 ) -> Result<Option<Ran>, CanonicalizationError> {
     let Some(body) = body else {
@@ -4785,15 +4870,12 @@ fn run_once(
         hoistable(body, false, scope.draft()),
         "a body reaching a case has no identity keyword"
     );
-    let mut nested = Vec::new();
-    let Some(()) = branch_conditionals(body, ctx, scope, walk, false, base, skipped, &mut nested)?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(Ran {
-        subschema: Some(body.clone()),
-        nested,
-    }))
+    Ok(
+        conditionals_of_body(body, scope, reads, base, skipped)?.map(|nested| Ran {
+            subschema: Some(body.clone()),
+            nested,
+        }),
+    )
 }
 
 /// One finished case in `out` per way `pending` can resolve. `None` past the case budget, or
@@ -4803,8 +4885,8 @@ fn expand_cases(
     mut pending: Vec<Conditional>,
     ctx: &CanonicalizationContext,
     scope: &Scope<'_>,
-    walk: &mut ReferenceWalk,
-    base: &Covers,
+    reads: &mut ReferenceReads,
+    base: &Covers<'_>,
     skipped: &mut Skipped,
     out: &mut Vec<Vec<Value>>,
 ) -> Result<Option<()>, CanonicalizationError> {
@@ -4832,7 +4914,7 @@ fn expand_cases(
                 pending.clone(),
                 ctx,
                 scope,
-                walk,
+                reads,
                 base,
                 skipped,
                 out,
@@ -4840,7 +4922,7 @@ fn expand_cases(
             else {
                 return Ok(None);
             };
-            let Some(ran) = run_once(Some(&consequent), ctx, scope, walk, base, skipped)? else {
+            let Some(ran) = run_once(Some(&consequent), scope, reads, base, skipped)? else {
                 return Ok(None);
             };
             let mut held = case;
@@ -4848,21 +4930,20 @@ fn expand_cases(
             let mut nested = Vec::new();
             ran.add_to(&mut held, &mut nested);
             nested.extend(pending);
-            expand_cases(held, nested, ctx, scope, walk, base, skipped, out)
+            expand_cases(held, nested, ctx, scope, reads, base, skipped, out)
         }
         Conditional::Condition(first) => {
             let Some((key, _)) = required_discriminator(&first.condition) else {
                 let Some(condition) =
-                    run_once(Some(&first.condition), ctx, scope, walk, base, skipped)?
+                    run_once(Some(&first.condition), scope, reads, base, skipped)?
                 else {
                     return Ok(None);
                 };
-                let Some(then) = run_once(first.then.as_ref(), ctx, scope, walk, base, skipped)?
-                else {
+                let Some(then) = run_once(first.then.as_ref(), scope, reads, base, skipped)? else {
                     return Ok(None);
                 };
                 let Some(otherwise) =
-                    run_once(first.otherwise.as_ref(), ctx, scope, walk, base, skipped)?
+                    run_once(first.otherwise.as_ref(), scope, reads, base, skipped)?
                 else {
                     return Ok(None);
                 };
@@ -4871,7 +4952,7 @@ fn expand_cases(
                 condition.add_to(&mut passed, &mut nested);
                 then.add_to(&mut passed, &mut nested);
                 nested.extend(pending.iter().map(Conditional::clone));
-                let Some(()) = expand_cases(passed, nested, ctx, scope, walk, base, skipped, out)?
+                let Some(()) = expand_cases(passed, nested, ctx, scope, reads, base, skipped, out)?
                 else {
                     return Ok(None);
                 };
@@ -4880,7 +4961,7 @@ fn expand_cases(
                 let mut nested = Vec::new();
                 otherwise.add_to(&mut failed, &mut nested);
                 nested.extend(pending);
-                return expand_cases(failed, nested, ctx, scope, walk, base, skipped, out);
+                return expand_cases(failed, nested, ctx, scope, reads, base, skipped, out);
             };
             let key = key.to_owned();
             let mut members = vec![first];
@@ -4910,12 +4991,12 @@ fn expand_cases(
             );
             let mut ran = Vec::with_capacity(members.len());
             for member in &members {
-                let Some(then) = run_once(member.then.as_ref(), ctx, scope, walk, base, skipped)?
+                let Some(then) = run_once(member.then.as_ref(), scope, reads, base, skipped)?
                 else {
                     return Ok(None);
                 };
                 let Some(otherwise) =
-                    run_once(member.otherwise.as_ref(), ctx, scope, walk, base, skipped)?
+                    run_once(member.otherwise.as_ref(), scope, reads, base, skipped)?
                 else {
                     return Ok(None);
                 };
@@ -4948,7 +5029,7 @@ fn expand_cases(
                     body.add_to(&mut passed, &mut nested);
                 }
                 nested.extend(pending.iter().map(Conditional::clone));
-                let Some(()) = expand_cases(passed, nested, ctx, scope, walk, base, skipped, out)?
+                let Some(()) = expand_cases(passed, nested, ctx, scope, reads, base, skipped, out)?
                 else {
                     return Ok(None);
                 };
@@ -4960,7 +5041,7 @@ fn expand_cases(
                 otherwise.add_to(&mut failed, &mut nested);
             }
             nested.extend(pending.iter().map(Conditional::clone));
-            let Some(()) = expand_cases(failed, nested, ctx, scope, walk, base, skipped, out)?
+            let Some(()) = expand_cases(failed, nested, ctx, scope, reads, base, skipped, out)?
             else {
                 return Ok(None);
             };
@@ -4973,7 +5054,7 @@ fn expand_cases(
                 then.add_to(&mut other, &mut nested);
             }
             nested.extend(pending);
-            expand_cases(other, nested, ctx, scope, walk, base, skipped, out)
+            expand_cases(other, nested, ctx, scope, reads, base, skipped, out)
         }
         Conditional::Alternatives {
             exclusive,
@@ -4992,7 +5073,7 @@ fn expand_cases(
             }
             let mut ran = Vec::with_capacity(count);
             for branch in &branches {
-                let Some(body) = run_once(Some(branch), ctx, scope, walk, base, skipped)? else {
+                let Some(body) = run_once(Some(branch), scope, reads, base, skipped)? else {
                     return Ok(None);
                 };
                 ran.push(body);
@@ -5015,7 +5096,7 @@ fn expand_cases(
                     }
                 }
                 nested.extend(pending.iter().map(Conditional::clone));
-                let Some(()) = expand_cases(passed, nested, ctx, scope, walk, base, skipped, out)?
+                let Some(()) = expand_cases(passed, nested, ctx, scope, reads, base, skipped, out)?
                 else {
                     return Ok(None);
                 };
@@ -5039,60 +5120,31 @@ fn split_conditionals(
     map: &Map<String, Value>,
     ctx: &CanonicalizationContext,
     scope: &Scope<'_>,
-    walk: &mut ReferenceWalk,
+    reads: &mut ReferenceReads,
 ) -> Result<Split, CanonicalizationError> {
     // Read off the node's own keywords and its siblings - never off the `unevaluated*` being split,
     // which reaches everything only once the split has decided what ran. Reading less than the node
     // truly reaches only keeps a case that was not needed.
     let mut base = Covers {
-        property: PropertyCover::default(),
-        item: ItemCover::default(),
+        property: evaluated_beside(map, scope, true, &mut ReferenceReads::new())?
+            .unwrap_or_default(),
+        item: evaluated_beside(map, scope, true, &mut ReferenceReads::new())?.unwrap_or_default(),
     };
-    if let Some(Value::Object(properties)) = map.get("properties") {
-        base.property.keys.extend(properties.keys().cloned());
-    }
-    if let Some(Value::Object(patterns)) = map.get("patternProperties") {
-        base.property.patterns.extend(patterns.keys().cloned());
-    }
-    base.property.everything = map.contains_key("additionalProperties");
+    base.property.add_named(map);
+    base.property.everything |= map.contains_key("additionalProperties");
     match map.get("items") {
-        Some(Value::Array(tuple)) => base.item.prefix = tuple.len(),
+        Some(Value::Array(tuple)) => base.item.prefix = base.item.prefix.max(tuple.len()),
         Some(Value::Object(_) | Value::Bool(_)) => base.item.everything = true,
         _ => {}
     }
     if let Some(Value::Array(tuple)) = map.get("prefixItems") {
         base.item.prefix = base.item.prefix.max(tuple.len());
     }
-    {
-        let mut reading = ReferenceWalk::hoisted();
-        if let Some(cover) = sibling_property_cover(map, ctx, scope, &mut reading)? {
-            base.property.everything |= cover.everything;
-            base.property.keys.extend(cover.keys);
-            base.property.patterns.extend(cover.patterns);
-        }
-        let mut reading = ReferenceWalk::hoisted();
-        if let Some(cover) = sibling_item_cover(map, ctx, scope, &mut reading)? {
-            base.item.merge(&cover);
-        }
-    }
     // Without its `unevaluated*` a side has nothing left over, so no case changes it.
     base.property.everything |= !map.contains_key("unevaluatedProperties");
     base.item.everything |= !map.contains_key("unevaluatedItems");
-    base.property.normalize();
-    let mut conditionals = Vec::new();
     let mut skipped = Skipped::default();
-    let Some(()) = applied_conditionals(
-        map,
-        ctx,
-        scope,
-        walk,
-        false,
-        &base,
-        true,
-        &mut skipped,
-        &mut conditionals,
-    )?
-    else {
+    let Some(conditionals) = conditionals_of_node(map, scope, reads, &base, &mut skipped)? else {
         return Ok(Split::Declined);
     };
     if conditionals.is_empty() {
@@ -5106,7 +5158,7 @@ fn split_conditionals(
         conditionals,
         ctx,
         scope,
-        walk,
+        reads,
         &base,
         &mut skipped,
         &mut cases,
@@ -5166,34 +5218,9 @@ fn has_conditional(map: &Map<String, Value>) -> bool {
         .any(|key| matches!(key.as_str(), "dependentSchemas" | "else" | "if" | "then"))
 }
 
-/// The keys an in-place applicator evaluates beside an `unevaluatedProperties`.
-#[derive(Default, PartialEq, Eq)]
-struct PropertyCover {
-    /// A branch reaches every key, leaving the `unevaluatedProperties` inert.
-    everything: bool,
-    keys: Vec<String>,
-    patterns: Vec<String>,
-}
-
-impl PropertyCover {
-    /// Write one cover one way, so two of them compare by what they reach.
-    fn normalize(&mut self) {
-        for names in [&mut self.keys, &mut self.patterns] {
-            names.sort();
-            names.dedup();
-        }
-    }
-
-    fn merge(&mut self, other: Self) {
-        self.everything |= other.everything;
-        self.keys.extend(other.keys);
-        self.patterns.extend(other.patterns);
-    }
-}
-
 /// Name each covered key and pattern here as an always-true entry, so the `additional*` twin skips
 /// it.
-fn hoist_cover(degraded: &mut Map<String, Value>, cover: &PropertyCover) {
+fn hoist_cover(degraded: &mut Map<String, Value>, cover: &EvaluatedProperties<'_>) {
     for (keyword, names) in [
         ("properties", &cover.keys),
         ("patternProperties", &cover.patterns),
@@ -5208,229 +5235,8 @@ fn hoist_cover(degraded: &mut Map<String, Value>, cover: &PropertyCover) {
             continue;
         };
         for name in names {
-            entries.entry(name.as_str()).or_insert(Value::Bool(true));
+            entries.entry(*name).or_insert(Value::Bool(true));
         }
-    }
-}
-
-/// An on-path cycle guard (push/pop around a `$ref` read) plus a total read budget - a
-/// diamond-shaped `$ref` graph re-walks a shared subtree once per path reaching it, unbounded by
-/// the guard alone.
-struct ReferenceWalk {
-    visited: AHashSet<Arc<str>>,
-    budget: u32,
-    /// The conditionals were split into cases, so a cover reads past them.
-    hoisted: bool,
-}
-
-/// Reference reads one `unevaluated*` computation may perform before giving up and leaving the
-/// document `Raw`.
-const REFERENCE_READ_BUDGET: u32 = 10_000;
-
-impl ReferenceWalk {
-    fn new() -> Self {
-        Self {
-            visited: AHashSet::default(),
-            budget: REFERENCE_READ_BUDGET,
-            hoisted: false,
-        }
-    }
-
-    fn hoisted() -> Self {
-        Self {
-            hoisted: true,
-            ..Self::new()
-        }
-    }
-}
-
-/// Run `read` over `reference`'s target: never on a cycle, past the budget, on another draft or
-/// on a non-schema.
-fn read_reference(
-    reference: &str,
-    scope: &Scope<'_>,
-    walk: &mut ReferenceWalk,
-    read: impl FnOnce(
-        &Map<String, Value>,
-        &Scope<'_>,
-        &mut ReferenceWalk,
-    ) -> Result<Option<()>, CanonicalizationError>,
-) -> Result<Option<()>, CanonicalizationError> {
-    let Some(remaining) = walk.budget.checked_sub(1) else {
-        return Ok(None);
-    };
-    walk.budget = remaining;
-    let location = scope.resolve_uri(&scope.base_uri().borrow(), reference)?;
-    let key: Arc<str> = Arc::from(location.as_str());
-    if !walk.visited.insert(Arc::clone(&key)) {
-        return Ok(None);
-    }
-    let result = (|| {
-        let (target, target_resolver, target_draft) = scope.lookup(reference)?.into_inner();
-        if target_draft != scope.draft() {
-            return Ok(None);
-        }
-        match target {
-            // No keywords, so nothing is annotated.
-            Value::Bool(_) => Ok(Some(())),
-            Value::Object(map) => read(map, &scope.at(target_resolver, target_draft), walk),
-            Value::Null | Value::Number(_) | Value::String(_) | Value::Array(_) => Ok(None),
-        }
-    })();
-    walk.visited.remove(&key);
-    result
-}
-
-/// Accumulate what `branch` evaluates; `None` when the instance decides it.
-fn property_cover(
-    branch: &Value,
-    ctx: &CanonicalizationContext,
-    scope: &Scope<'_>,
-    walk: &mut ReferenceWalk,
-    cover: &mut PropertyCover,
-) -> Result<Option<()>, CanonicalizationError> {
-    let map = match branch {
-        // No keywords, so nothing is annotated.
-        Value::Bool(_) => return Ok(Some(())),
-        Value::Object(map) => map,
-        Value::Null | Value::Number(_) | Value::String(_) | Value::Array(_) => return Ok(None),
-    };
-    // A branch may have its own `$id`, shifting the base for a `$ref` inside it - same shift
-    // the parse performs for every subschema it reads.
-    let Some(scope) = scope.in_subresource(branch)? else {
-        return Ok(None);
-    };
-    property_cover_in_scope(map, ctx, &scope, walk, cover)
-}
-
-/// [`property_cover`]'s body, once scope is resolved - also used for a resolved `$ref` target,
-/// whose scope `resolver.lookup` already scoped.
-fn property_cover_in_scope(
-    map: &Map<String, Value>,
-    ctx: &CanonicalizationContext,
-    scope: &Scope<'_>,
-    walk: &mut ReferenceWalk,
-    cover: &mut PropertyCover,
-) -> Result<Option<()>, CanonicalizationError> {
-    if has_unresolved_applicator(map, scope.draft()) || (!walk.hoisted && has_conditional(map)) {
-        return Ok(None);
-    }
-    // `additionalProperties` is never rewritten, so its presence is a stable "reaches everything".
-    if map.contains_key("additionalProperties") {
-        cover.everything = true;
-        return Ok(Some(()));
-    }
-    if map.contains_key("unevaluatedProperties") {
-        // Not yet degraded, so crediting it outright would let a $ref cycle through this node credit
-        // itself before `walk` catches the cycle. Recurse instead - a cycle fails via `walk`.
-        let Some(_) = sibling_property_cover(map, ctx, scope, walk)? else {
-            return Ok(None);
-        };
-        cover.everything = true;
-        return Ok(Some(()));
-    }
-    if let Some(Value::Object(properties)) = map.get("properties") {
-        cover.keys.extend(properties.keys().cloned());
-    }
-    if let Some(Value::Object(patterns)) = map.get("patternProperties") {
-        cover.patterns.extend(patterns.keys().cloned());
-    }
-    if let Some(Value::Array(nested)) = map.get("allOf") {
-        for branch in nested {
-            let Some(()) = property_cover(branch, ctx, scope, walk, cover)? else {
-                return Ok(None);
-            };
-        }
-    }
-    if let Some(Value::String(reference)) = map.get("$ref") {
-        let Some(()) = add_referenced_property_cover(reference, ctx, scope, walk, cover)? else {
-            return Ok(None);
-        };
-    }
-    alternative_property_cover(map, ctx, scope, walk, cover)
-}
-
-/// The keys every branch of an alternative reaches, where they agree; otherwise which branch
-/// matched decides what is left over. Nothing under a branch was split, so its conditionals decline.
-fn agreed_property_cover(
-    branches: &[Value],
-    ctx: &CanonicalizationContext,
-    scope: &Scope<'_>,
-    walk: &mut ReferenceWalk,
-) -> Result<Option<PropertyCover>, CanonicalizationError> {
-    let hoisted = walk.hoisted;
-    walk.hoisted = false;
-    let result = (|| {
-        let mut agreed: Option<PropertyCover> = None;
-        for branch in branches {
-            let mut reached = PropertyCover::default();
-            let Some(()) = property_cover(branch, ctx, scope, walk, &mut reached)? else {
-                return Ok(None);
-            };
-            reached.normalize();
-            match &agreed {
-                Some(first) if *first != reached => return Ok(None),
-                Some(_) => {}
-                None => agreed = Some(reached),
-            }
-        }
-        Ok(Some(agreed.unwrap_or_default()))
-    })();
-    walk.hoisted = hoisted;
-    result
-}
-
-/// Add the alternatives on `map` to `cover`. Branches that disagree are read only once the
-/// alternative was split into cases, or found to reach no further than the node, so a hoisted walk
-/// skips them.
-fn alternative_property_cover(
-    map: &Map<String, Value>,
-    ctx: &CanonicalizationContext,
-    scope: &Scope<'_>,
-    walk: &mut ReferenceWalk,
-    cover: &mut PropertyCover,
-) -> Result<Option<()>, CanonicalizationError> {
-    for keyword in ["anyOf", "oneOf"] {
-        let Some(Value::Array(branches)) = map.get(keyword) else {
-            continue;
-        };
-        match agreed_property_cover(branches, ctx, scope, walk)? {
-            Some(agreed) => cover.merge(agreed),
-            None if walk.hoisted => {}
-            None => return Ok(None),
-        }
-    }
-    Ok(Some(()))
-}
-
-/// Add `reference`'s raw target cover, unconditionally - a `$ref` behaves as one more `allOf`
-/// branch. Dispatches into [`property_cover_in_scope`] directly (not [`property_cover`], which
-/// would shift scope a second time onto a base `resolver.lookup` already moved).
-fn add_referenced_property_cover(
-    reference: &str,
-    ctx: &CanonicalizationContext,
-    scope: &Scope<'_>,
-    walk: &mut ReferenceWalk,
-    cover: &mut PropertyCover,
-) -> Result<Option<()>, CanonicalizationError> {
-    read_reference(reference, scope, walk, |map, scope, walk| {
-        property_cover_in_scope(map, ctx, scope, walk, cover)
-    })
-}
-
-/// The indexes an in-place applicator evaluates beside an `unevaluatedItems`.
-#[derive(Default, PartialEq, Eq)]
-struct ItemCover {
-    /// A branch reaches every index, leaving the `unevaluatedItems` inert.
-    everything: bool,
-    /// The longest tuple prefix any branch evaluates.
-    prefix: usize,
-}
-
-impl ItemCover {
-    fn merge(&mut self, other: &Self) {
-        self.everything |= other.everything;
-        self.prefix = self.prefix.max(other.prefix);
     }
 }
 
@@ -5448,206 +5254,6 @@ fn pad_tuple(degraded: &mut Map<String, Value>, prefix_items: bool, prefix: usiz
         return;
     };
     tuple.resize(tuple.len().max(prefix), Value::Bool(true));
-}
-
-/// Accumulate the indexes `branch` evaluates; `None` when the instance decides them.
-fn item_cover(
-    branch: &Value,
-    ctx: &CanonicalizationContext,
-    scope: &Scope<'_>,
-    walk: &mut ReferenceWalk,
-    cover: &mut ItemCover,
-) -> Result<Option<()>, CanonicalizationError> {
-    let map = match branch {
-        // No keywords, so nothing is annotated.
-        Value::Bool(_) => return Ok(Some(())),
-        Value::Object(map) => map,
-        Value::Null | Value::Number(_) | Value::String(_) | Value::Array(_) => return Ok(None),
-    };
-    let Some(scope) = scope.in_subresource(branch)? else {
-        return Ok(None);
-    };
-    item_cover_in_scope(map, ctx, &scope, walk, cover)
-}
-
-/// [`item_cover`]'s body - same split, same reason, as [`property_cover_in_scope`].
-fn item_cover_in_scope(
-    map: &Map<String, Value>,
-    ctx: &CanonicalizationContext,
-    scope: &Scope<'_>,
-    walk: &mut ReferenceWalk,
-    cover: &mut ItemCover,
-) -> Result<Option<()>, CanonicalizationError> {
-    let draft = scope.draft();
-    if has_unresolved_applicator(map, scope.draft()) || (!walk.hoisted && has_conditional(map)) {
-        return Ok(None);
-    }
-    // `contains` marks the indexes it matches, which no prefix length expresses.
-    if keywords::contains_evaluates_items(draft) && map.contains_key("contains") {
-        return Ok(None);
-    }
-    // Same reasoning as the property-cover twin's `unevaluatedProperties` branch.
-    if map.contains_key("unevaluatedItems") {
-        let Some(_) = sibling_item_cover(map, ctx, scope, walk)? else {
-            return Ok(None);
-        };
-        cover.everything = true;
-        return Ok(Some(()));
-    }
-    let tuple_is_prefix_items = keywords::tuple_is_prefix_items(draft);
-    match map.get("items") {
-        // Schema-form `items` reaches every index past the tuple.
-        Some(Value::Object(_) | Value::Bool(_)) => {
-            cover.everything = true;
-            return Ok(Some(()));
-        }
-        Some(Value::Array(items)) if !tuple_is_prefix_items => {
-            cover.prefix = cover.prefix.max(items.len());
-            if map.contains_key("additionalItems") {
-                cover.everything = true;
-                return Ok(Some(()));
-            }
-        }
-        // An array `items` is not a tuple in 2020-12, where the parse loop keeps it raw.
-        Some(Value::Array(_) | Value::Null | Value::Number(_) | Value::String(_)) | None => {}
-    }
-    if tuple_is_prefix_items {
-        if let Some(Value::Array(prefix)) = map.get("prefixItems") {
-            cover.prefix = cover.prefix.max(prefix.len());
-        }
-    }
-    if let Some(Value::Array(nested)) = map.get("allOf") {
-        for branch in nested {
-            let Some(()) = item_cover(branch, ctx, scope, walk, cover)? else {
-                return Ok(None);
-            };
-        }
-    }
-    if let Some(Value::String(reference)) = map.get("$ref") {
-        let Some(()) = add_referenced_item_cover(reference, ctx, scope, walk, cover)? else {
-            return Ok(None);
-        };
-    }
-    alternative_item_cover(map, ctx, scope, walk, cover)
-}
-
-/// The item-cover twin of [`agreed_property_cover`].
-fn agreed_item_cover(
-    branches: &[Value],
-    ctx: &CanonicalizationContext,
-    scope: &Scope<'_>,
-    walk: &mut ReferenceWalk,
-) -> Result<Option<ItemCover>, CanonicalizationError> {
-    let hoisted = walk.hoisted;
-    walk.hoisted = false;
-    let result = (|| {
-        let mut agreed: Option<ItemCover> = None;
-        for branch in branches {
-            let mut reached = ItemCover::default();
-            let Some(()) = item_cover(branch, ctx, scope, walk, &mut reached)? else {
-                return Ok(None);
-            };
-            match &agreed {
-                Some(first) if *first != reached => return Ok(None),
-                Some(_) => {}
-                None => agreed = Some(reached),
-            }
-        }
-        Ok(Some(agreed.unwrap_or_default()))
-    })();
-    walk.hoisted = hoisted;
-    result
-}
-
-/// The item-cover twin of [`alternative_property_cover`].
-fn alternative_item_cover(
-    map: &Map<String, Value>,
-    ctx: &CanonicalizationContext,
-    scope: &Scope<'_>,
-    walk: &mut ReferenceWalk,
-    cover: &mut ItemCover,
-) -> Result<Option<()>, CanonicalizationError> {
-    for keyword in ["anyOf", "oneOf"] {
-        let Some(Value::Array(branches)) = map.get(keyword) else {
-            continue;
-        };
-        match agreed_item_cover(branches, ctx, scope, walk)? {
-            Some(agreed) => cover.merge(&agreed),
-            None if walk.hoisted => {}
-            None => return Ok(None),
-        }
-    }
-    Ok(Some(()))
-}
-
-/// The item-cover twin of [`add_referenced_property_cover`].
-fn add_referenced_item_cover(
-    reference: &str,
-    ctx: &CanonicalizationContext,
-    scope: &Scope<'_>,
-    walk: &mut ReferenceWalk,
-    cover: &mut ItemCover,
-) -> Result<Option<()>, CanonicalizationError> {
-    read_reference(reference, scope, walk, |map, scope, walk| {
-        item_cover_in_scope(map, ctx, scope, walk, cover)
-    })
-}
-
-/// The keys the in-place applicators beside an `unevaluatedProperties` evaluate. Every `allOf`
-/// branch succeeds, so their covers add up; a bare `$ref` sibling composes the same way. Alternatives
-/// pin one only when each branch reaches the same keys, since otherwise which branch matched decides
-/// what is left over.
-fn sibling_property_cover(
-    map: &Map<String, Value>,
-    ctx: &CanonicalizationContext,
-    scope: &Scope<'_>,
-    walk: &mut ReferenceWalk,
-) -> Result<Option<PropertyCover>, CanonicalizationError> {
-    let mut cover = PropertyCover::default();
-    if let Some(Value::String(reference)) = map.get("$ref") {
-        let Some(()) = add_referenced_property_cover(reference, ctx, scope, walk, &mut cover)?
-        else {
-            return Ok(None);
-        };
-    }
-    if let Some(Value::Array(branches)) = map.get("allOf") {
-        for branch in branches {
-            let Some(()) = property_cover(branch, ctx, scope, walk, &mut cover)? else {
-                return Ok(None);
-            };
-        }
-    }
-    let Some(()) = alternative_property_cover(map, ctx, scope, walk, &mut cover)? else {
-        return Ok(None);
-    };
-    Ok(Some(cover))
-}
-
-/// The indexes the in-place applicators beside an `unevaluatedItems` evaluate, on the same terms as
-/// the key cover.
-fn sibling_item_cover(
-    map: &Map<String, Value>,
-    ctx: &CanonicalizationContext,
-    scope: &Scope<'_>,
-    walk: &mut ReferenceWalk,
-) -> Result<Option<ItemCover>, CanonicalizationError> {
-    let mut cover = ItemCover::default();
-    if let Some(Value::String(reference)) = map.get("$ref") {
-        let Some(()) = add_referenced_item_cover(reference, ctx, scope, walk, &mut cover)? else {
-            return Ok(None);
-        };
-    }
-    if let Some(Value::Array(branches)) = map.get("allOf") {
-        for branch in branches {
-            let Some(()) = item_cover(branch, ctx, scope, walk, &mut cover)? else {
-                return Ok(None);
-            };
-        }
-    }
-    let Some(()) = alternative_item_cover(map, ctx, scope, walk, &mut cover)? else {
-        return Ok(None);
-    };
-    Ok(Some(cover))
 }
 
 /// Whether this object asserts an `unevaluated*` keyword. Both enter the vocabulary in the same
@@ -5689,20 +5295,9 @@ fn degrade_unevaluated(
     if has_unresolved_applicator(map, draft) {
         return Ok(None);
     }
-    let mut walk = ReferenceWalk::new();
-    let split = split_conditionals(map, ctx, scope, &mut walk)?;
-    debug_assert!(
-        walk.visited.is_empty(),
-        "every reference read leaves the walk as it found it"
-    );
-    match split {
+    match split_conditionals(map, ctx, scope, &mut ReferenceReads::new())? {
         Split::Untouched { neutralized } => {
-            let mut walk = if neutralized {
-                ReferenceWalk::hoisted()
-            } else {
-                ReferenceWalk::new()
-            };
-            Ok(degrade_plain(map, ctx, scope, &mut walk)?.map(in_place))
+            Ok(degrade_plain(map, scope, neutralized)?.map(in_place))
         }
         Split::Declined => Ok(None),
         Split::Variants {
@@ -5711,8 +5306,7 @@ fn degrade_unevaluated(
         } => {
             let mut degraded = Vec::with_capacity(variants.len());
             for variant in &variants {
-                let mut walk = ReferenceWalk::hoisted();
-                let Some(variant) = degrade_plain(variant, ctx, scope, &mut walk)? else {
+                let Some(variant) = degrade_plain(variant, scope, true)? else {
                     return Ok(None);
                 };
                 degraded.push(variant);
@@ -5726,13 +5320,14 @@ fn degrade_unevaluated(
     }
 }
 
-/// [`degrade_unevaluated`] past the split, reading the covers through `walk`.
+/// [`degrade_unevaluated`] past the split. `is_split` where the conditionals were split into cases,
+/// so what is evaluated is read past them.
 fn degrade_plain(
     map: &Map<String, Value>,
-    ctx: &CanonicalizationContext,
     scope: &Scope<'_>,
-    walk: &mut ReferenceWalk,
+    is_split: bool,
 ) -> Result<Option<Value>, CanonicalizationError> {
+    let mut reads = ReferenceReads::new();
     let draft = scope.draft();
     let mut degraded = map.clone();
     // A local `additionalProperties` leaves nothing unevaluated, so the sibling is inert - and
@@ -5743,7 +5338,9 @@ fn degrade_plain(
     {
         // Naming a covered key here is all `additionalProperties` needs to skip it; the branch
         // that named it still holds the constraint.
-        let Some(cover) = sibling_property_cover(map, ctx, scope, walk)? else {
+        let Some(cover): Option<EvaluatedProperties<'_>> =
+            evaluated_beside(map, scope, is_split, &mut reads)?
+        else {
             return Ok(None);
         };
         if !cover.everything {
@@ -5774,7 +5371,9 @@ fn degrade_plain(
             }
             None => value,
         };
-        let Some(cover) = sibling_item_cover(map, ctx, scope, walk)? else {
+        let Some(cover): Option<EvaluatedItems> =
+            evaluated_beside(map, scope, is_split, &mut reads)?
+        else {
             return Ok(None);
         };
         if !cover.everything {

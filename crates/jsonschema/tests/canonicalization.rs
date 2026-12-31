@@ -10403,6 +10403,129 @@ fn comparing_schemas_whose_levels_share_definitions(document: fn(&Value) -> Valu
     assert_eq!(intersection.satisfiability(), Satisfiability::Yes);
 }
 
+// Each level extends the two after it, so the paths to the last one grow exponentially.
+fn closed_over_shared_levels(unevaluated: &str, evaluated: fn(usize) -> Value) -> Value {
+    let mut definitions = Map::new();
+    for level in 0..SHARED_LEVELS {
+        let mut definition = evaluated(level);
+        definition["allOf"] = (level + 1..SHARED_LEVELS)
+            .take(2)
+            .map(|next| json!({"$ref": format!("#/$defs/Level{next}")}))
+            .collect();
+        definitions.insert(format!("Level{level}"), definition);
+    }
+    definitions[&format!("Level{}", SHARED_LEVELS - 1)]
+        .as_object_mut()
+        .expect("a definition is an object")
+        .remove("allOf");
+    json!({"$defs": definitions, "$ref": "#/$defs/Level0", unevaluated: false})
+}
+
+fn closed_over_shared_properties() -> Value {
+    closed_over_shared_levels(
+        "unevaluatedProperties",
+        |level| json!({"properties": {format!("p{level}"): {"type": "integer"}}}),
+    )
+}
+
+fn closed_over_shared_items() -> Value {
+    closed_over_shared_levels(
+        "unevaluatedItems",
+        |level| json!({"prefixItems": vec![json!({"type": "integer"}); level % 3 + 1]}),
+    )
+}
+
+fn closed_over_closed_levels() -> Value {
+    closed_over_shared_levels(
+        "unevaluatedProperties",
+        |_| json!({"properties": {"p0": {"type": "integer"}}, "unevaluatedProperties": false}),
+    )
+}
+
+fn closed_over_shared_alternatives() -> Value {
+    let mut definitions = Map::new();
+    for level in 0..SHARED_LEVELS {
+        let next = format!("#/$defs/Level{}", level + 1);
+        definitions.insert(
+            format!("Level{level}"),
+            json!({"anyOf": [
+                {"$ref": next, "required": ["p0"]},
+                {"$ref": next, "required": ["p31"]}
+            ]}),
+        );
+    }
+    definitions.insert(
+        format!("Level{SHARED_LEVELS}"),
+        json!({"properties": {"p0": {"type": "integer"}, "p31": {"type": "integer"}}}),
+    );
+    json!({"$defs": definitions, "$ref": "#/$defs/Level0", "unevaluatedProperties": false})
+}
+
+fn closed_over_shared_condition() -> Value {
+    let mut definitions = Map::new();
+    definitions.insert(
+        "Base".into(),
+        json!({"if": {"required": ["p0"]}, "then": {"properties": {"p31": {"type": "integer"}}}}),
+    );
+    let mut parts = Vec::new();
+    for part in 0..SHARED_LEVELS - 1 {
+        definitions.insert(
+            format!("Part{part}"),
+            json!({
+                "allOf": [{"$ref": "#/$defs/Base"}],
+                "properties": {format!("p{part}"): {"type": "integer"}}
+            }),
+        );
+        parts.push(json!({"$ref": format!("#/$defs/Part{part}")}));
+    }
+    json!({"$defs": definitions, "allOf": parts, "unevaluatedProperties": false})
+}
+
+#[test_case(&closed_over_shared_properties(); "properties")]
+#[test_case(&closed_over_shared_items(); "items")]
+#[test_case(&closed_over_closed_levels(); "closed levels")]
+#[test_case(&closed_over_shared_alternatives(); "alternatives")]
+#[test_case(&closed_over_shared_condition(); "condition")]
+fn unevaluated_beside_shared_definitions_is_modeled(document: &Value) {
+    let canonical = canonicalize(document).expect("canonicalizes");
+    assert_ne!(canonical.kind(), CanonicalKind::Raw);
+    assert_validation_parity(
+        document,
+        &[
+            json!({}),
+            json!({"p0": 1}),
+            json!({"p0": "a"}),
+            json!({"p31": 1}),
+            json!({"p0": 1, "p31": 1}),
+            json!({"p0": 1, "p31": "a"}),
+            json!({"p0": 1, "other": 1}),
+            json!([]),
+            json!([1, 1]),
+            json!([1, "a"]),
+            json!([1, 1, 1]),
+            json!([1, 1, 1, 1]),
+            json!(1),
+        ],
+    );
+}
+
+#[test]
+fn unevaluated_beside_too_many_definitions_stays_raw() {
+    const DEFINITIONS: usize = 10_001;
+    let mut definitions = Map::new();
+    for index in 1..DEFINITIONS {
+        definitions.insert(
+            format!("L{index}"),
+            json!({"$ref": format!("#/$defs/L{}", index + 1)}),
+        );
+    }
+    definitions.insert(format!("L{DEFINITIONS}"), json!({"type": "object"}));
+    let schema =
+        json!({"$defs": definitions, "$ref": "#/$defs/L1", "unevaluatedProperties": false});
+    let canonical = canonicalize(&schema).expect("canonicalizes");
+    assert_eq!(canonical.kind(), CanonicalKind::Raw);
+}
+
 fn expression_tree(choice: &str, required: &[&str]) -> Value {
     json!({
         "$ref": "#/$defs/Root",
@@ -16159,7 +16282,7 @@ fn negation_intersects_to_nothing(schema: &Value) {
     assert_eq!(intersection.satisfiability(), Satisfiability::No);
 }
 
-// A fanning-out $ref graph must complete quickly (bailing to Raw via the merge budget), not hang.
+// Each definition refers to the next one twice, which doubles the paths to the last one per level.
 #[test]
 fn unevaluated_properties_beside_a_fanout_reference_graph_does_not_blow_up() {
     let depth = 24;
@@ -16180,7 +16303,7 @@ fn unevaluated_properties_beside_a_fanout_reference_graph_does_not_blow_up() {
         "unevaluatedProperties": false
     });
     let canonical = canonicalize(&schema).expect("canonicalizes without erroring");
-    assert_eq!(canonical.kind(), CanonicalKind::Raw);
+    assert_eq!(canonical.kind(), CanonicalKind::Reference);
 }
 
 // Item-cover twin of the property-cover fanout test above.
@@ -16204,7 +16327,7 @@ fn unevaluated_items_beside_a_fanout_reference_graph_does_not_blow_up() {
         "unevaluatedItems": false
     });
     let canonical = canonicalize(&schema).expect("canonicalizes without erroring");
-    assert_eq!(canonical.kind(), CanonicalKind::Raw);
+    assert_eq!(canonical.kind(), CanonicalKind::Reference);
 }
 
 // A $ref target the cover computation cannot fully evaluate - either it fetches raw JSON that isn't
@@ -17741,6 +17864,33 @@ fn long_reference_chain_canonicalizes_on_small_stack(link: ChainLink) {
         .join()
         .expect("the thread finishes");
     assert_eq!(emitted, expected);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test_case("unevaluatedItems", &json!({"prefixItems": [{"type": "integer"}]}); "items")]
+#[test_case("unevaluatedProperties", &json!({"properties": {"a": {"type": "integer"}}}); "properties")]
+fn unevaluated_beside_a_long_reference_chain_canonicalizes_on_small_stack(
+    unevaluated: &str,
+    evaluated: &Value,
+) {
+    let mut definitions = Map::new();
+    for index in 0..CHAIN_LENGTH {
+        let mut definition = evaluated.clone();
+        if index + 1 < CHAIN_LENGTH {
+            definition["$ref"] = json!(format!("#/$defs/L{}", index + 1));
+        }
+        definitions.insert(format!("L{index}"), definition);
+    }
+    let schema = json!({"$defs": definitions, "$ref": "#/$defs/L0", unevaluated: false});
+    let mut closed = evaluated.clone();
+    closed[unevaluated] = json!(false);
+    let canonical = std::thread::Builder::new()
+        .stack_size(SMALL_STACK_SIZE)
+        .spawn(move || canonicalize(&schema).expect("canonicalizes"))
+        .expect("the thread starts")
+        .join()
+        .expect("the thread finishes");
+    assert_eq!(canonical, canonicalize(&closed).expect("canonicalizes"));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
