@@ -4,21 +4,20 @@ use crate::{
     keywords::{
         helpers::invalid_value, BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult,
     },
-    numeric,
     paths::{KeywordLocation, LazyLocation, RefTracker},
     validator::{Validate, ValidationContext},
     Json, Node,
 };
 use jsonschema_graph::keyword_value;
-use jsonschema_value::num_cmp::NumCmp;
+use jsonschema_value::numeric::{BoundOp, Limit, WrittenLimit};
 use serde_json::{Map, Value};
 
 macro_rules! define_numeric_keywords {
-    ($($struct_name:ident => $fn_name:path => $error_fn_name:ident),* $(,)?) => {
+    ($($struct_name:ident => $op:expr => $error_fn_name:ident),* $(,)?) => {
         $(
             #[derive(Debug)]
             pub(crate) struct $struct_name<T> {
-                pub(super) limit: T,
+                limit: T,
                 limit_val: Value,
                 location: KeywordLocation,
             }
@@ -31,10 +30,7 @@ macro_rules! define_numeric_keywords {
 
             impl<T, F> Validate<F> for $struct_name<T>
             where
-                T: Copy + Send + Sync + num_traits::ToPrimitive,
-                u64: NumCmp<T>,
-                i64: NumCmp<T>,
-                f64: NumCmp<T>,
+                T: Limit + Send + Sync,
                 F: Json,
             {
                 fn validate<'i>(
@@ -59,7 +55,7 @@ macro_rules! define_numeric_keywords {
 
                 fn is_valid(&self, instance: &F::Node<'_>, _ctx: &mut ValidationContext) -> bool {
                     if let Some(item) = instance.as_number() {
-                        $fn_name(&item, self.limit)
+                        self.limit.accepts($op, &item)
                     } else {
                         true
                     }
@@ -70,303 +66,11 @@ macro_rules! define_numeric_keywords {
 }
 
 define_numeric_keywords!(
-    Minimum => numeric::ge => minimum,
-    Maximum => numeric::le => maximum,
-    ExclusiveMinimum => numeric::gt => exclusive_minimum,
-    ExclusiveMaximum => numeric::lt => exclusive_maximum,
+    Minimum => BoundOp::Gte => minimum,
+    Maximum => BoundOp::Lte => maximum,
+    ExclusiveMinimum => BoundOp::Gt => exclusive_minimum,
+    ExclusiveMaximum => BoundOp::Lt => exclusive_maximum,
 );
-
-#[cfg(feature = "arbitrary-precision")]
-pub(crate) mod bigint_validators {
-    use jsonschema_value::JsonNumber;
-
-    use super::{
-        numeric, Json, KeywordLocation, LazyLocation, Node, RefTracker, Validate,
-        ValidationContext, ValidationError, Value,
-    };
-    use crate::numeric::bignum::{
-        f64_ge_bigfrac, f64_ge_bigint, f64_gt_bigfrac, f64_gt_bigint, f64_le_bigfrac,
-        f64_le_bigint, f64_lt_bigfrac, f64_lt_bigint, i64_ge_bigfrac, i64_ge_bigint,
-        i64_gt_bigfrac, i64_gt_bigint, i64_le_bigfrac, i64_le_bigint, i64_lt_bigfrac,
-        i64_lt_bigint, past_digit_budget, try_parse_bigfraction, u64_ge_bigfrac, u64_ge_bigint,
-        u64_gt_bigfrac, u64_gt_bigint, u64_le_bigfrac, u64_le_bigint, u64_lt_bigfrac,
-        u64_lt_bigint, Decimal,
-    };
-    use num_bigint::BigInt;
-    use num_traits::ToPrimitive;
-
-    macro_rules! define_bigint_validator {
-        ($struct_name:ident, $u64_cmp:path, $i64_cmp:path, $f64_cmp:path, $bigint_op:tt, $error_fn:ident, $infinity_fn:expr) => {
-            #[derive(Debug)]
-            pub(crate) struct $struct_name {
-                pub(super) limit: BigInt,
-                pub(super) limit_val: Value,
-                pub(super) location: KeywordLocation,
-            }
-
-            impl $struct_name {
-                pub(crate) fn new(limit: BigInt, limit_val: Value, location: KeywordLocation) -> Self {
-                    Self { limit, limit_val, location }
-                }
-            }
-
-            impl<F: Json> Validate<F> for $struct_name {
-                fn validate<'i>(
-                    &self,
-                    instance: &F::Node<'i>,
-                    location: &LazyLocation,
-                    tracker: Option<&RefTracker>,
-                    ctx: &mut ValidationContext,
-                ) -> Result<(), ValidationError<'i>> {
-                    if Validate::<F>::is_valid(self, instance, ctx) {
-                        Ok(())
-                    } else {
-                        Err(ValidationError::$error_fn(
-                            self.location.clone(),
-                            crate::paths::capture_evaluation_path(tracker, &self.location),
-                            location.into(),
-                            instance.lazy_value(),
-                            self.limit_val.clone(),
-                        ))
-                    }
-                }
-
-                fn is_valid(&self, instance: &F::Node<'_>, _ctx: &mut  ValidationContext) -> bool {
-                    if let Some(item) = instance.as_number() {
-                        if let Some(instance) = past_digit_budget(&item.as_str()) {
-                            return instance $bigint_op Decimal::of_integer(&self.limit);
-                        }
-                        // Try to parse instance as BigInt first
-                        if let Some(instance_bigint) = numeric::bignum::try_parse_bigint(&item.to_number()) {
-                            // Both are BigInt - direct comparison
-                            instance_bigint $bigint_op self.limit
-                        } else if let Some(v) = item.as_u64() {
-                            $u64_cmp(v, &self.limit)
-                        } else if let Some(v) = item.as_i64() {
-                            $i64_cmp(v, &self.limit)
-                        } else if let Some(v) = item.as_f64() {
-                            // Rounding onto the limit's own `f64` loses the side it was on.
-                            if self.limit.to_f64() == Some(v) {
-                                if let Some(instance_bigfrac) = try_parse_bigfraction(&item.to_number()) {
-                                    return instance_bigfrac $bigint_op numeric::bignum::whole(self.limit.clone());
-                                }
-                            }
-                            $f64_cmp(v, &self.limit)
-                        } else {
-                            // A non-integer past `f64`: compare it as a `BigFraction`.
-                            if let Some(instance_bigfrac) = numeric::bignum::try_parse_bigfraction(&item.to_number()) {
-                                // Convert BigInt limit to BigFraction for comparison
-                                // Use clone to avoid truncation through i128
-                                let limit_frac = numeric::bignum::whole(self.limit.clone());
-                                instance_bigfrac $bigint_op limit_frac
-                            } else {
-                                // Unparsable: order it as the infinity of its sign.
-                                let is_negative = item.as_str().starts_with('-');
-                                $infinity_fn(is_negative)
-                            }
-                        }
-                    } else {
-                        true
-                    }
-                }
-            }
-        };
-    }
-
-    define_bigint_validator!(
-        BigIntMinimum,
-        u64_ge_bigint,
-        i64_ge_bigint,
-        f64_ge_bigint,
-        >=,
-        minimum,
-        |is_negative: bool| !is_negative  // For >= and >, positive infinity passes
-    );
-    define_bigint_validator!(
-        BigIntMaximum,
-        u64_le_bigint,
-        i64_le_bigint,
-        f64_le_bigint,
-        <=,
-        maximum,
-        |is_negative: bool| is_negative  // For <= and <, negative infinity passes
-    );
-    define_bigint_validator!(
-        BigIntExclusiveMinimum,
-        u64_gt_bigint,
-        i64_gt_bigint,
-        f64_gt_bigint,
-        >,
-        exclusive_minimum,
-        |is_negative: bool| !is_negative  // For >= and >, positive infinity passes
-    );
-    define_bigint_validator!(
-        BigIntExclusiveMaximum,
-        u64_lt_bigint,
-        i64_lt_bigint,
-        f64_lt_bigint,
-        <,
-        exclusive_maximum,
-        |is_negative: bool| is_negative  // For <= and <, negative infinity passes
-    );
-
-    // BigFraction validators for arbitrary precision floats
-    use fraction::BigFraction;
-
-    macro_rules! define_bigfrac_validator {
-        ($struct_name:ident, $u64_cmp:path, $i64_cmp:path, $f64_cmp:path, $bigfrac_op:tt, $error_fn:ident) => {
-            #[derive(Debug)]
-            pub(crate) struct $struct_name {
-                pub(super) limit: BigFraction,
-                pub(super) limit_val: Value,
-                pub(super) location: KeywordLocation,
-            }
-
-            impl $struct_name {
-                pub(crate) fn new(limit: BigFraction, limit_val: Value, location: KeywordLocation) -> Self {
-                    Self { limit, limit_val, location }
-                }
-            }
-
-            impl<F: Json> Validate<F> for $struct_name {
-                fn validate<'i>(
-                    &self,
-                    instance: &F::Node<'i>,
-                    location: &LazyLocation,
-                    tracker: Option<&RefTracker>,
-                    ctx: &mut ValidationContext,
-                ) -> Result<(), ValidationError<'i>> {
-                    if Validate::<F>::is_valid(self, instance, ctx) {
-                        Ok(())
-                    } else {
-                        Err(ValidationError::$error_fn(
-                            self.location.clone(),
-                            crate::paths::capture_evaluation_path(tracker, &self.location),
-                            location.into(),
-                            instance.lazy_value(),
-                            self.limit_val.clone(),
-                        ))
-                    }
-                }
-
-                fn is_valid(&self, instance: &F::Node<'_>, _ctx: &mut  ValidationContext) -> bool {
-                    if let Some(item) = instance.as_number() {
-                        if let Some(instance) = past_digit_budget(&item.as_str()) {
-                            if let Some(limit) = Decimal::of_fraction(&self.limit) {
-                                return instance $bigfrac_op limit;
-                            }
-                        }
-                        // Try to parse instance as BigFraction for exact precision
-                        if let Some(instance_bigfrac) = try_parse_bigfraction(&item.to_number()) {
-                            // Both are BigFraction - direct comparison
-                            instance_bigfrac $bigfrac_op self.limit
-                        } else if let Some(v) = item.as_u64() {
-                            $u64_cmp(v, &self.limit)
-                        } else if let Some(v) = item.as_i64() {
-                            $i64_cmp(v, &self.limit)
-                        } else if let Some(instance_bigint) = numeric::bignum::try_parse_bigint(&item.to_number()) {
-                            // An integer past i64 is exact as a BigInt, while f64 rounds it onto
-                            // limits only a fractional digit separates it from.
-                            numeric::bignum::whole(instance_bigint) $bigfrac_op self.limit
-                        } else if let Some(v) = item.as_f64() {
-                            // Scientific notation or other f64-representable numbers
-                            $f64_cmp(v, &self.limit)
-                        } else {
-                            // No exact form and no `f64`: accepted.
-                            true
-                        }
-                    } else {
-                        true
-                    }
-                }
-            }
-        };
-    }
-
-    define_bigfrac_validator!(
-        BigFracMinimum,
-        u64_ge_bigfrac,
-        i64_ge_bigfrac,
-        f64_ge_bigfrac,
-        >=,
-        minimum
-    );
-    define_bigfrac_validator!(
-        BigFracMaximum,
-        u64_le_bigfrac,
-        i64_le_bigfrac,
-        f64_le_bigfrac,
-        <=,
-        maximum
-    );
-    define_bigfrac_validator!(
-        BigFracExclusiveMinimum,
-        u64_gt_bigfrac,
-        i64_gt_bigfrac,
-        f64_gt_bigfrac,
-        >,
-        exclusive_minimum
-    );
-    define_bigfrac_validator!(
-        BigFracExclusiveMaximum,
-        u64_lt_bigfrac,
-        i64_lt_bigfrac,
-        f64_lt_bigfrac,
-        <,
-        exclusive_maximum
-    );
-
-    // Limits with more digits than exact arithmetic takes on.
-    macro_rules! define_decimal_validator {
-        ($struct_name:ident, $op:tt, $error_fn:ident) => {
-            #[derive(Debug)]
-            pub(crate) struct $struct_name {
-                pub(super) limit: Decimal,
-                pub(super) limit_val: Value,
-                pub(super) location: KeywordLocation,
-            }
-
-            impl $struct_name {
-                pub(crate) fn new(limit: Decimal, limit_val: Value, location: KeywordLocation) -> Self {
-                    Self { limit, limit_val, location }
-                }
-            }
-
-            impl<F: Json> Validate<F> for $struct_name {
-                fn validate<'i>(
-                    &self,
-                    instance: &F::Node<'i>,
-                    location: &LazyLocation,
-                    tracker: Option<&RefTracker>,
-                    ctx: &mut ValidationContext,
-                ) -> Result<(), ValidationError<'i>> {
-                    if Validate::<F>::is_valid(self, instance, ctx) {
-                        Ok(())
-                    } else {
-                        Err(ValidationError::$error_fn(
-                            self.location.clone(),
-                            crate::paths::capture_evaluation_path(tracker, &self.location),
-                            location.into(),
-                            instance.lazy_value(),
-                            self.limit_val.clone(),
-                        ))
-                    }
-                }
-
-                fn is_valid(&self, instance: &F::Node<'_>, _ctx: &mut ValidationContext) -> bool {
-                    instance
-                        .as_number()
-                        .is_none_or(|item| Decimal::parse(&item.as_str()) $op self.limit)
-                }
-            }
-        };
-    }
-
-    define_decimal_validator!(DecimalMinimum, >=, minimum);
-    define_decimal_validator!(DecimalMaximum, <=, maximum);
-    define_decimal_validator!(DecimalExclusiveMinimum, >, exclusive_minimum);
-    define_decimal_validator!(DecimalExclusiveMaximum, <, exclusive_maximum);
-}
 
 #[inline]
 fn create_validator<T, V, F: Json>(
@@ -385,128 +89,19 @@ where
 macro_rules! create_numeric_validator {
     ($validator_type:ident, $ctx:expr, $keyword:expr, $limit:expr, $schema:expr) => {{
         let validator = if let Some(limit) = $limit.as_u64() {
-            create_validator::<_, $validator_type<u64>, _>($ctx, $keyword, limit, $schema)
+            create_validator::<_, $validator_type<_>, _>($ctx, $keyword, limit, $schema)
         } else if let Some(limit) = $limit.as_i64() {
-            create_validator::<_, $validator_type<i64>, _>($ctx, $keyword, limit, $schema)
+            create_validator::<_, $validator_type<_>, _>($ctx, $keyword, limit, $schema)
+        } else if let Some(limit) = WrittenLimit::new($limit) {
+            create_validator::<_, $validator_type<_>, _>($ctx, $keyword, limit, $schema)
         } else {
-            #[cfg(feature = "arbitrary-precision")]
-            {
-                if let Some(result) = create_bigint_validator($ctx, $keyword, $limit, $schema) {
-                    return result.map(CompiledKeyword::Check);
-                }
-            }
-            if let Some(limit_f64) = $limit.as_f64() {
-                create_validator::<_, $validator_type<f64>, _>($ctx, $keyword, limit_f64, $schema)
-            } else {
-                // Past `f64` and not placed exactly (e.g. `1e10000`), so the limit becomes the
-                // infinity of its sign. Reachable without `arbitrary-precision` too: another crate
-                // in the build can enable `serde_json/arbitrary_precision`.
-                let is_negative = jsonschema_value::JsonNumber::as_str($limit).starts_with('-');
-                let infinity_limit = if is_negative {
-                    f64::NEG_INFINITY
-                } else {
-                    f64::INFINITY
-                };
-                create_validator::<_, $validator_type<f64>, _>(
-                    $ctx,
-                    $keyword,
-                    infinity_limit,
-                    $schema,
-                )
-            }
+            let limit = $limit
+                .as_f64()
+                .expect("a number without text is held as a float");
+            create_validator::<_, $validator_type<_>, _>($ctx, $keyword, limit, $schema)
         };
         validator.map(CompiledKeyword::Check)
     }};
-}
-
-#[cfg(feature = "arbitrary-precision")]
-fn create_bigint_validator<F: Json>(
-    ctx: &compiler::Context<F>,
-    keyword: BuiltinKeyword,
-    limit: &serde_json::Number,
-    schema: &Value,
-) -> Option<CompilationResult<'static, F>> {
-    use bigint_validators::{
-        BigFracExclusiveMaximum, BigFracExclusiveMinimum, BigFracMaximum, BigFracMinimum,
-        BigIntExclusiveMaximum, BigIntExclusiveMinimum, BigIntMaximum, BigIntMinimum,
-        DecimalExclusiveMaximum, DecimalExclusiveMinimum, DecimalMaximum, DecimalMinimum,
-    };
-
-    if let Some(decimal_limit) = numeric::bignum::past_digit_budget(limit.as_str()) {
-        let location = ctx.keyword_location(keyword);
-        let validator: Box<dyn Validate<F>> = match keyword {
-            BuiltinKeyword::Minimum => {
-                Box::new(DecimalMinimum::new(decimal_limit, schema.clone(), location))
-            }
-            BuiltinKeyword::Maximum => {
-                Box::new(DecimalMaximum::new(decimal_limit, schema.clone(), location))
-            }
-            BuiltinKeyword::ExclusiveMinimum => Box::new(DecimalExclusiveMinimum::new(
-                decimal_limit,
-                schema.clone(),
-                location,
-            )),
-            BuiltinKeyword::ExclusiveMaximum => Box::new(DecimalExclusiveMaximum::new(
-                decimal_limit,
-                schema.clone(),
-                location,
-            )),
-            _ => return None,
-        };
-        return Some(Ok(validator));
-    }
-
-    // Try BigInt first for large integers
-    if let Some(bigint_limit) = numeric::bignum::try_parse_bigint(limit) {
-        let location = ctx.keyword_location(keyword);
-        let validator: Box<dyn Validate<F>> = match keyword {
-            BuiltinKeyword::Minimum => {
-                Box::new(BigIntMinimum::new(bigint_limit, schema.clone(), location))
-            }
-            BuiltinKeyword::Maximum => {
-                Box::new(BigIntMaximum::new(bigint_limit, schema.clone(), location))
-            }
-            BuiltinKeyword::ExclusiveMinimum => Box::new(BigIntExclusiveMinimum::new(
-                bigint_limit,
-                schema.clone(),
-                location,
-            )),
-            BuiltinKeyword::ExclusiveMaximum => Box::new(BigIntExclusiveMaximum::new(
-                bigint_limit,
-                schema.clone(),
-                location,
-            )),
-            _ => return None,
-        };
-        return Some(Ok(validator));
-    }
-
-    // If not a BigInt, try BigFraction for exact decimal precision
-    if let Some(bigfrac_limit) = numeric::bignum::try_parse_bigfraction(limit) {
-        let location = ctx.keyword_location(keyword);
-        let validator: Box<dyn Validate<F>> = match keyword {
-            BuiltinKeyword::Minimum => {
-                Box::new(BigFracMinimum::new(bigfrac_limit, schema.clone(), location))
-            }
-            BuiltinKeyword::Maximum => {
-                Box::new(BigFracMaximum::new(bigfrac_limit, schema.clone(), location))
-            }
-            BuiltinKeyword::ExclusiveMinimum => Box::new(BigFracExclusiveMinimum::new(
-                bigfrac_limit,
-                schema.clone(),
-                location,
-            )),
-            BuiltinKeyword::ExclusiveMaximum => Box::new(BigFracExclusiveMaximum::new(
-                bigfrac_limit,
-                schema.clone(),
-                location,
-            )),
-            _ => return None,
-        };
-        return Some(Ok(validator));
-    }
-
-    None
 }
 
 #[inline]

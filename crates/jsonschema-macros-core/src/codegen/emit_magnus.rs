@@ -236,16 +236,7 @@ impl ValueEmitter for MagnusEmitter {
             __NodeExt::as_object(&instance)
                 .and_then(|__object| __ObjectExt::get(&__object, #key))
                 .and_then(|__value| __NodeExt::as_number(&__value))
-                .and_then(|__number| {
-                    __NumberExt::as_i64(&__number).or_else(|| {
-                        __NumberExt::as_f64(&__number).and_then(|float| {
-                            (float.fract() == 0.0
-                                && float >= -9_223_372_036_854_775_808.0_f64
-                                && float < 9_223_372_036_854_775_808.0_f64)
-                                .then_some(float as i64)
-                        })
-                    })
-                })
+                .and_then(|__number| __num::to_i64(&__number))
         }
     }
 

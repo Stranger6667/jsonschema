@@ -6,6 +6,9 @@ use std::cmp::Ordering;
 ///
 /// `NaN` is neither equal to nor ordered with anything.
 pub trait NumCmp<Other>: Copy {
+    /// Whether `Other` is a float, which holds some numbers rounded.
+    const OTHER_IS_FLOAT: bool;
+
     /// `self == other`.
     fn num_eq(self, other: Other) -> bool;
     /// `self < other`.
@@ -19,9 +22,11 @@ pub trait NumCmp<Other>: Copy {
 }
 
 macro_rules! impl_through {
-    ($($left:ty, $right:ty => $common:ty;)*) => {
+    ($($left:ty, $right:ty => $common:ty, $right_is_float:literal;)*) => {
         $(
             impl NumCmp<$right> for $left {
+                const OTHER_IS_FLOAT: bool = $right_is_float;
+
                 #[inline]
                 fn num_eq(self, other: $right) -> bool {
                     <$common>::from(self) == <$common>::from(other)
@@ -48,15 +53,15 @@ macro_rules! impl_through {
 }
 
 impl_through!(
-    u64, u64 => u64;
-    i64, i64 => i64;
-    f64, f64 => f64;
-    u64, i64 => i128;
-    i64, u64 => i128;
+    u64, u64 => u64, false;
+    i64, i64 => i64, false;
+    f64, f64 => f64, true;
+    u64, i64 => i128, false;
+    i64, u64 => i128, false;
 );
 
-const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
-const TWO_POW_64: f64 = 18_446_744_073_709_551_616.0;
+pub(crate) const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
+pub(crate) const TWO_POW_64: f64 = 18_446_744_073_709_551_616.0;
 const EXACT_IN_F64: u64 = 1 << 53;
 
 // Integers up to 2^53 in magnitude convert to `f64` exactly, so the float comparison is exact.
@@ -99,6 +104,8 @@ macro_rules! impl_int_float {
         $(
             #[allow(clippy::cast_precision_loss, clippy::float_cmp)]
             impl NumCmp<f64> for $int {
+                const OTHER_IS_FLOAT: bool = true;
+
                 #[inline]
                 fn num_eq(self, other: f64) -> bool {
                     self as f64 == other
@@ -143,6 +150,8 @@ macro_rules! impl_int_float {
             }
 
             impl NumCmp<$int> for f64 {
+                const OTHER_IS_FLOAT: bool = false;
+
                 #[inline]
                 fn num_eq(self, other: $int) -> bool {
                     other.num_eq(self)

@@ -14,7 +14,7 @@ pub(in super::super) fn compile<E: ValueEmitter>(
         Err(error) => return invalid_keyword_value_expression(error),
     };
     let schema_path = ctx.schema_path_for_keyword("enum");
-    let enum_json = serde_json::to_string(value).expect("Failed to serialize enum value");
+    let enum_json = ctx.config.numbers.to_json(value);
 
     // Variants grouped by the match arm they are emitted into.
     let mut nulls: Vec<&Value> = Vec::new();
@@ -82,12 +82,11 @@ pub(in super::super) fn compile<E: ValueEmitter>(
     // Numbers: use jsonschema-aware comparison to handle cross-type equality
     // (e.g. 0 == 0.0).
     if !num_variants.is_empty() {
-        let all_numbers: Vec<Value> = num_variants
+        let all_numbers: Value = num_variants
             .iter()
             .map(|variant| (*variant).clone())
             .collect();
-        let numbers_json =
-            serde_json::to_string(&all_numbers).expect("Failed to serialize number variants");
+        let numbers_json = ctx.config.numbers.to_json(&all_numbers);
         let number_pattern = E::pattern_number();
         let variant_equals = E::value_equals_instance(format_ident!("variant"));
         match_arms.push(quote! {
@@ -106,13 +105,12 @@ pub(in super::super) fn compile<E: ValueEmitter>(
     let has_arrays = !array_variants.is_empty();
     let has_objects = !object_variants.is_empty();
     if has_arrays || has_objects {
-        let complex: Vec<Value> = array_variants
+        let complex: Value = array_variants
             .iter()
             .chain(object_variants.iter())
             .map(|variant| (*variant).clone())
             .collect();
-        let complex_json =
-            serde_json::to_string(&complex).expect("Failed to serialize complex variants");
+        let complex_json = ctx.config.numbers.to_json(&complex);
         let variant_equals = E::value_equals_instance(format_ident!("variant"));
         let arm_pattern = if has_arrays && has_objects {
             let array_pattern = E::pattern_array();

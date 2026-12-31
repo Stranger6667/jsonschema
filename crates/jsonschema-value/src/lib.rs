@@ -3,6 +3,8 @@
 pub mod cmp;
 #[cfg(feature = "conformance")]
 pub mod conformance;
+mod decimal;
+mod divisor;
 pub mod num_cmp;
 pub mod numeric;
 // The bound checks take a `serde_json::Number`, which only that feature makes a `JsonNumber`.
@@ -184,6 +186,26 @@ pub trait JsonNumber {
 
     /// Decimal digits; the only form that holds values outside the primitives.
     fn as_str(&self) -> Cow<'_, str>;
+
+    /// The digits of a number that [`JsonNumber::as_f64`] can round. `None` when
+    /// [`JsonNumber::as_f64`] is the number: it is held as a float, or it is what the float prints
+    /// as.
+    ///
+    /// Without the `arbitrary-precision` feature the default takes a text with an exponent for a
+    /// float when the float prints as the same number. Override it in a representation that keeps
+    /// numbers as they are written.
+    fn written_digits(&self) -> Option<Cow<'_, str>> {
+        #[cfg(feature = "arbitrary-precision")]
+        return Some(match self.to_number() {
+            Cow::Borrowed(number) => Cow::Borrowed(number.as_str()),
+            Cow::Owned(number) => Cow::Owned(number.to_string()),
+        });
+        #[cfg(not(feature = "arbitrary-precision"))]
+        {
+            let text = self.as_str();
+            (!numeric::is_printed_float(&text, self.as_f64())).then_some(text)
+        }
+    }
 
     /// For cold paths: error construction and annotations.
     fn to_number(&self) -> Cow<'_, ::serde_json::Number>;

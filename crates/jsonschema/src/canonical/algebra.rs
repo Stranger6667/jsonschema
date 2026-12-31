@@ -7002,7 +7002,7 @@ fn accepts_out_of_range(bounds: &IntegerBounds, number: &serde_json::Number) -> 
     if !jsonschema_value::types::number_is_integer(number) {
         return false;
     }
-    if number.as_f64().is_some_and(|float| float > 0.0) {
+    if jsonschema_value::numeric::gt(number, 0_u64) {
         bounds.maximum.is_none()
     } else {
         bounds.minimum.is_none()

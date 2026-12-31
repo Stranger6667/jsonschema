@@ -1,110 +1,11 @@
-use crate::num_cmp::NumCmp;
 use serde_json::{Map, Value};
-
-macro_rules! num_cmp {
-    ($left:expr, $right:expr) => {
-        if let Some(b) = $right.as_u64() {
-            NumCmp::num_eq($left, b)
-        } else if let Some(b) = $right.as_i64() {
-            NumCmp::num_eq($left, b)
-        } else {
-            #[cfg(feature = "arbitrary-precision")]
-            {
-                use crate::numeric::bignum;
-                use fraction::BigFraction;
-
-                let left_frac = BigFraction::from($left);
-
-                // Check BigInt/BigFraction BEFORE f64 to avoid precision loss
-                if let Some(right_bigint) = bignum::try_parse_bigint($right) {
-                    let right_frac = bignum::whole(right_bigint);
-                    left_frac == right_frac
-                } else if let Some(right_frac) = bignum::try_parse_bigfraction($right) {
-                    left_frac == right_frac
-                } else if let Some(b) = $right.as_f64() {
-                    // Fallback to f64 for scientific notation or other cases
-                    left_frac == BigFraction::from(b)
-                } else {
-                    // Can't parse right - not equal
-                    false
-                }
-            }
-            #[cfg(not(feature = "arbitrary-precision"))]
-            {
-                // Past `f64`, so unequal to any finite `$left`. Reachable once another crate in the
-                // build enables `serde_json/arbitrary_precision`.
-                $right.as_f64().is_some_and(|b| NumCmp::num_eq($left, b))
-            }
-        }
-    };
-}
 
 /// Compare two JSON numbers for equality with arbitrary precision support
 #[inline]
 #[doc(hidden)]
 #[must_use]
 pub fn equal_numbers<L: crate::JsonNumber>(left: &L, right: &serde_json::Number) -> bool {
-    #[cfg(feature = "arbitrary-precision")]
-    {
-        use crate::numeric::bignum;
-        use fraction::BigFraction;
-
-        // Integers both sides hold exactly need none of the decimal forms below.
-        if let (Some(a), Some(b)) = (left.as_i64(), right.as_i64()) {
-            return a == b;
-        }
-        let (left_text, right_text) = (left.as_str(), right.as_str());
-        if bignum::exceeds_digit_budget(&left_text) || bignum::exceeds_digit_budget(right_text) {
-            return bignum::Decimal::parse(&left_text) == bignum::Decimal::parse(right_text);
-        }
-        // Within the budget a number is an `i64`, a BigInt or a BigFraction, checked before `f64` to
-        // avoid its precision loss.
-        if let Some(left_bigint) = bignum::try_parse_bigint(&left.to_number()) {
-            if let Some(right_bigint) = bignum::try_parse_bigint(right) {
-                left_bigint == right_bigint
-            } else if let Some(b) = right.as_i64() {
-                left_bigint == num_bigint::BigInt::from(b)
-            } else {
-                bignum::try_parse_bigfraction(right)
-                    .is_some_and(|right_frac| bignum::whole(left_bigint) == right_frac)
-            }
-        } else if let Some(left_frac) = bignum::try_parse_bigfraction(&left.to_number()) {
-            if let Some(right_frac) = bignum::try_parse_bigfraction(right) {
-                left_frac == right_frac
-            } else if let Some(right_bigint) = bignum::try_parse_bigint(right) {
-                left_frac == bignum::whole(right_bigint)
-            } else {
-                right
-                    .as_i64()
-                    .is_some_and(|b| left_frac == BigFraction::from(b))
-            }
-        } else if let Some(a) = left.as_u64() {
-            num_cmp!(a, right)
-        } else if let Some(a) = left.as_i64() {
-            num_cmp!(a, right)
-        } else if let Some(a) = left.as_f64() {
-            num_cmp!(a, right)
-        } else {
-            // Left is a number in scientific notation that doesn't fit in f64
-            // (e.g., 1e309, 1e400). With arbitrary-precision, these are stored as
-            // strings but can't be converted to any numeric type we support.
-            // Return false as we can't reliably compare them.
-            false
-        }
-    }
-    #[cfg(not(feature = "arbitrary-precision"))]
-    {
-        if let Some(a) = left.as_u64() {
-            num_cmp!(a, right)
-        } else if let Some(a) = left.as_i64() {
-            num_cmp!(a, right)
-        } else if let Some(a) = left.as_f64() {
-            num_cmp!(a, right)
-        } else {
-            // Past `f64`, with no exact arithmetic to place it against the literal.
-            false
-        }
-    }
+    crate::numeric::equals(left, right)
 }
 
 /// Levels of nesting compared on the call stack, where each takes a few hundred bytes; containers

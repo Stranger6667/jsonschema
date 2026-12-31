@@ -2,7 +2,14 @@
 
 use std::borrow::Cow;
 
-use crate::JsonNumber;
+use crate::{
+    num_cmp::{TWO_POW_63, TWO_POW_64},
+    JsonNumber,
+};
+
+/// Whether `serde_json` keeps numbers as text, which any crate in the build can turn on. Otherwise
+/// a number is a plain `u64`, `i64` or `f64`, with nothing to drop.
+const KEEPS_TEXT: bool = std::mem::needs_drop::<serde_json::Number>();
 
 macro_rules! impl_json_number {
     ($ty:ty) => {
@@ -24,27 +31,26 @@ macro_rules! impl_json_number {
             fn as_str(&self) -> Cow<'_, str> {
                 Cow::Owned(self.to_string())
             }
+            fn written_digits(&self) -> Option<Cow<'_, str>> {
+                KEEPS_TEXT.then(|| JsonNumber::as_str(self))
+            }
             fn to_number(&self) -> Cow<'_, serde_json::Number> {
                 Cow::Borrowed(self)
             }
 
-            // Here `as_str` re-renders the `f64`, so a plain integer past its exact range comes
-            // back indistinguishable from an exponent literal. Every `f64` that large is whole,
-            // and metaschemas write bounds up there, so exponent form is read as an integer.
-            #[cfg(not(feature = "arbitrary-precision"))]
             fn is_written_as_integer(&self) -> bool {
                 if serde_json::Number::as_u64(self).is_some()
                     || serde_json::Number::as_i64(self).is_some()
                 {
-                    return true;
+                    true
+                } else if let Some(text) = self.written_digits() {
+                    !text.contains(['.', 'e', 'E'])
+                } else {
+                    // A float does not say how it was written. An integer is held as one only past
+                    // `u64` and `i64`.
+                    serde_json::Number::as_f64(self)
+                        .is_some_and(|float| float >= TWO_POW_64 || float <= -TWO_POW_63)
                 }
-                let text = self.to_string();
-                if text.contains(['e', 'E']) {
-                    // 2^63; every `f64` past it is a whole number.
-                    return serde_json::Number::as_f64(self)
-                        .is_some_and(|value| value.abs() >= 9_223_372_036_854_775_808.0);
-                }
-                !text.contains('.')
             }
         }
     };

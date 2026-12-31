@@ -17,9 +17,8 @@ pub(crate) fn compile<E: ValueEmitter>(
     let index = ctx.custom_keyword_counter;
     ctx.custom_keyword_counter += 1;
     let static_ident = format_ident!("__CUSTOM_KEYWORD_{index}");
-    let parent_json = serde_json::to_string(&Value::Object(parent.clone()))
-        .expect("Failed to serialize parent schema");
-    let value_json = serde_json::to_string(value).expect("Failed to serialize keyword value");
+    let parent_json = ctx.config.numbers.to_json(&Value::Object(parent.clone()));
+    let value_json = ctx.config.numbers.to_json(value);
     let schema_path = ctx.schema_path_for_keyword(name);
     let representation = E::json_representation();
 

@@ -19,14 +19,14 @@ pub(in super::super) fn compile<E: ValueEmitter>(
     let min_length = if validation_vocab_enabled {
         schema
             .get("minLength")
-            .map(|value| parse_nonnegative_integer_keyword(ctx.draft, value))
+            .map(|value| parse_nonnegative_integer_keyword(ctx, value))
     } else {
         None
     };
     let max_length = if validation_vocab_enabled {
         schema
             .get("maxLength")
-            .map(|value| parse_nonnegative_integer_keyword(ctx.draft, value))
+            .map(|value| parse_nonnegative_integer_keyword(ctx, value))
     } else {
         None
     };

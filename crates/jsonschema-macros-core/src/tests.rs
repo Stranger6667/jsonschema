@@ -10,7 +10,9 @@ use referencing::{Draft, Registry};
 use serde_json::{json, Value};
 use test_case::test_case;
 
-use crate::{codegen::generate_from_config, context::CodegenConfig};
+use crate::{
+    codegen::generate_from_config, context::CodegenConfig, written_numbers::WrittenNumbers,
+};
 
 pub(crate) fn is_valid_body(schema: Value) -> String {
     extract_is_valid_body(&schema_to_code(schema))
@@ -87,6 +89,7 @@ pub(crate) fn test_config_with_draft(schema: Value, draft: Draft) -> CodegenConf
 
     CodegenConfig {
         schema,
+        numbers: WrittenNumbers::default(),
         pointer: None,
         registry,
         base_uri,
@@ -718,7 +721,12 @@ fn invalid_multiple_of_scientific_zero_matches_dynamic() {
     "unknown_format_under_assertion_vocabulary"
     ; "under assertion vocabulary"
 )]
-fn unknown_format_compile_error(attr: &TokenStream, snapshot: &str) {
+#[cfg_attr(not(feature = "arbitrary-precision"), test_case(
+    &quote! { schema = r#"{"minimum":0.0,"multipleOf":1e-400}"#, methods = { evaluate = false }, },
+    "multiple_of_below_the_smallest_float"
+    ; "multipleOf below the smallest float"
+))]
+fn compile_error(attr: &TokenStream, snapshot: &str) {
     let config: crate::Config = syn::parse2(attr.clone()).expect("Config should parse");
     let item: syn::ItemStruct = syn::parse2(quote! {
         struct Validator;
@@ -1003,6 +1011,18 @@ fn empty_prefix_items_generates_no_op() {
 #[cfg_attr(feature = "arbitrary-precision", test_case(
         r#"{"$schema":"http://json-schema.org/draft-06/schema#","type":"array","maxItems":1.5e2}"#,
         "max_items_scientific_fraction_arbitrary" ; "scientific_with_fraction"
+    ))]
+#[cfg_attr(feature = "arbitrary-precision", test_case(
+        r#"{"$schema":"http://json-schema.org/draft-06/schema#","type":"array","maxItems":0e40}"#,
+        "max_items_zero_with_exponent" ; "max_items_zero_with_exponent"
+    ))]
+#[cfg_attr(feature = "arbitrary-precision", test_case(
+        r#"{"$schema":"http://json-schema.org/draft-06/schema#","type":"array","minItems":200000000000000000000000000000000000000000e-41}"#,
+        "min_items_long_digits_with_exponent" ; "min_items_long_digits_with_exponent"
+    ))]
+#[cfg_attr(feature = "arbitrary-precision", test_case(
+        r#"{"$schema":"http://json-schema.org/draft-06/schema#","type":"array","maxItems":1e400}"#,
+        "max_items_past_f64" ; "max_items_past_f64"
     ))]
 #[test_case(r#"{"type":"object","properties":{"a":{"type":"integer"}},"patternProperties":{"^x_":{"type":"string"}},"additionalProperties":{"type":"boolean"},"unevaluatedProperties":false}"#, "props_siblings" ; "props_siblings")]
 #[test_case(r#"{"type":"object","allOf":[{"properties":{"a":{}}}],"unevaluatedProperties":false}"#, "props_all_of" ; "props_all_of")]

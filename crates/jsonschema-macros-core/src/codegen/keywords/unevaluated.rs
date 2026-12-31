@@ -86,7 +86,7 @@ fn compile_branch_guard<E: ValueEmitter>(
         base_uri,
         dialect.draft,
         dialect.vocabularies,
-        serde_json::to_string(subschema).expect("schema is valid JSON"),
+        ctx.config.numbers.to_json(subschema),
     );
     let func_name = get_or_create_is_valid_fn_with(
         ctx,

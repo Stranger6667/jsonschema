@@ -6025,7 +6025,7 @@ fn nested_numbers_are_plain_decimals(value: &Value) -> bool {
 
 #[cfg(not(feature = "arbitrary-precision"))]
 fn nested_numbers_are_plain_decimals(_value: &Value) -> bool {
-    // Default-build numbers are `i64`/`u64`/`f64`; their canonical texts never go scientific.
+    // Numbers of any size compare exactly here: as `i64`, `u64` and `f64`, or by their digits.
     true
 }
 

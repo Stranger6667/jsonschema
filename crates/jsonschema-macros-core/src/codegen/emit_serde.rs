@@ -184,16 +184,10 @@ impl ValueEmitter for SerdeEmitter {
     fn instance_object_property_as_i64(key: &str) -> TokenStream {
         quote! {
             match instance {
-                __Value::Object(obj) => obj.get(#key).and_then(|value| {
-                    value.as_i64().or_else(|| {
-                        value.as_f64().and_then(|float| {
-                            (float.fract() == 0.0
-                                && float >= -9_223_372_036_854_775_808.0_f64
-                                && float < 9_223_372_036_854_775_808.0_f64)
-                                .then_some(float as i64)
-                        })
-                    })
-                }),
+                __Value::Object(obj) => match obj.get(#key) {
+                    Some(__Value::Number(number)) => __num::to_i64(number),
+                    _ => None,
+                },
                 _ => None,
             }
         }

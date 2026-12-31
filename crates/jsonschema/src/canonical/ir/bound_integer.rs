@@ -6,6 +6,8 @@
     clippy::op_ref,
     clippy::trivially_copy_pass_by_ref
 )]
+#[cfg(not(feature = "arbitrary-precision"))]
+use jsonschema_value::numeric::{ceil_to_i64, floor_to_i64, to_i64};
 // `i64` has inherent sign predicates; `BigInt` takes them from `Signed`.
 #[cfg(feature = "arbitrary-precision")]
 use num_traits::Signed;
@@ -84,20 +86,11 @@ impl BoundInteger {
         }
         #[cfg(not(feature = "arbitrary-precision"))]
         {
-            // `i64::MAX as f64` rounds up to 2^63, so the range is bounded by that power of two
-            // instead: it is exact in `f64`, and its negation is `i64::MIN` exactly.
-            const LIMIT: f64 = 9_223_372_036_854_775_808.0;
-            let value = number.as_f64()?;
-            let rounded = match direction {
-                Round::Up => value.ceil(),
-                Round::Down => value.floor(),
-            };
-            if !(-LIMIT..LIMIT).contains(&rounded) {
-                return None;
+            match direction {
+                Round::Up => ceil_to_i64(number),
+                Round::Down => floor_to_i64(number),
             }
-            // The range check above leaves no value the cast can truncate.
-            #[allow(clippy::cast_possible_truncation)]
-            Some(Self(rounded as i64))
+            .map(Self)
         }
         #[cfg(feature = "arbitrary-precision")]
         {
@@ -140,10 +133,7 @@ impl BoundInteger {
     pub(crate) fn from_number(number: &serde_json::Number) -> Option<Self> {
         #[cfg(not(feature = "arbitrary-precision"))]
         {
-            number
-                .as_i64()
-                .or_else(|| crate::canonical::json::integer_valued_i64(number.as_f64()?))
-                .map(Self)
+            to_i64(number).map(Self)
         }
         #[cfg(feature = "arbitrary-precision")]
         {

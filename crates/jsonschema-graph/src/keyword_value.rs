@@ -1,6 +1,10 @@
 //! The values a keyword takes. A subschema behind a `$ref` is not always checked against the
 //! meta-schema, so its keywords reject anything else themselves.
-use jsonschema_value::types::{JsonType, JsonTypeSet};
+use jsonschema_value::{
+    numeric,
+    types::{number_is_integer, JsonType, JsonTypeSet},
+    JsonNumber,
+};
 use referencing::Draft;
 use serde_json::{Map, Number, Value};
 
@@ -78,7 +82,7 @@ pub fn number<'a>(keyword: &str, value: &'a Value) -> Result<&'a Number, Invalid
     let Value::Number(number) = value else {
         return Err(wrong_type(value, JsonType::Number));
     };
-    if keyword == "multipleOf" && !is_positive(number) {
+    if keyword == "multipleOf" && numeric::le(number, 0_u64) {
         return Err(InvalidKeywordValue::ZeroOrBelow(value));
     }
     Ok(number)
@@ -136,94 +140,21 @@ pub fn types(value: &Value) -> Result<JsonTypeSet, InvalidKeywordValue<'_>> {
 ///
 /// `value` is not a non-negative integer. Draft 4 reads `2.0` as a non-integer.
 pub fn size(draft: Draft, value: &Value) -> Result<u64, InvalidKeywordValue<'_>> {
-    const U64_UPPER_EXCLUSIVE_F64: f64 = 18_446_744_073_709_551_616.0;
-
-    if let Some(size) = value.as_u64() {
-        return Ok(size);
-    }
     let Value::Number(number) = value else {
         return Err(wrong_type(value, JsonType::Integer));
     };
-    match number.as_i64() {
-        // Written as `-0`.
-        Some(0) => return Ok(0),
-        Some(_) => return Err(InvalidKeywordValue::BelowZero(value)),
-        None => {}
+    let literal = draft == Draft::Draft4;
+    if let Some(size) = numeric::size_limit(number, literal) {
+        return Ok(size);
     }
-    let literal = number.to_string();
-    if literal.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Ok(u64::MAX);
-    }
-    // Every `f64` this large is an integer.
-    let past_u64 = number
-        .as_f64()
-        .is_some_and(|size| size >= U64_UPPER_EXCLUSIVE_F64);
-    if draft == Draft::Draft4 {
-        // Without `arbitrary-precision` the written form is lost.
-        return if past_u64 && !cfg!(feature = "arbitrary-precision") {
-            Ok(u64::MAX)
-        } else {
-            Err(wrong_type(value, JsonType::Integer))
-        };
-    }
-    if let Some(size) = whole_number(&literal) {
-        Ok(size)
-    } else if past_u64 {
-        Ok(u64::MAX)
-    } else if number
-        .as_f64()
-        .is_some_and(|size| size < 0.0 && size.fract() == 0.0)
-    {
-        Err(InvalidKeywordValue::BelowZero(value))
+    let is_integer = if literal {
+        number.is_written_as_integer()
     } else {
-        Err(wrong_type(value, JsonType::Integer))
-    }
-}
-
-/// The non-negative integer written in `literal`, such as `2.0` or `1e2`, when it fits `u64`.
-fn whole_number(literal: &str) -> Option<u64> {
-    let (is_negative, literal) = match literal.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, literal),
+        number_is_integer(number)
     };
-    let (mantissa, exponent) = match literal.split_once(['e', 'E']) {
-        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().ok()?),
-        None => (literal, 0),
-    };
-    let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    let digits = [integer, fraction].concat();
-    let digits = digits.trim_start_matches('0');
-    if digits.is_empty() {
-        return Some(0);
-    }
-    if is_negative {
-        return None;
-    }
-    let digits = digits.parse::<u128>().ok()?;
-    let scale = i32::try_from(fraction.len()).ok()?.checked_sub(exponent)?;
-    let power = 10_u128.checked_pow(scale.unsigned_abs())?;
-    let value = if scale <= 0 {
-        digits.checked_mul(power)?
-    } else if digits % power == 0 {
-        digits / power
+    Err(if is_integer {
+        InvalidKeywordValue::BelowZero(value)
     } else {
-        return None;
-    };
-    u64::try_from(value).ok()
-}
-
-fn is_positive(number: &Number) -> bool {
-    if let Some(unsigned) = number.as_u64() {
-        return unsigned > 0;
-    }
-    if number.is_i64() {
-        return false;
-    }
-    // The written digits, not `as_f64`: a tiny positive number reads as `0.0` there.
-    let literal = number.to_string();
-    !literal.starts_with('-')
-        && literal
-            .split(['e', 'E'])
-            .next()
-            .is_some_and(|mantissa| mantissa.bytes().any(|byte| matches!(byte, b'1'..=b'9')))
+        wrong_type(value, JsonType::Integer)
+    })
 }

@@ -72,21 +72,22 @@ impl Json for ToyJson {
 
 struct ToyNumber(f64);
 
+const TWO_POW_53: f64 = 9_007_199_254_740_992.0;
+
 impl JsonNumber for ToyNumber {
-    // Guarded by the fract/sign checks; out-of-range floats do not occur in these tests.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn as_u64(&self) -> Option<u64> {
-        (self.0.fract() == 0.0 && self.0 >= 0.0).then_some(self.0 as u64)
+        (self.0.fract() == 0.0 && (0.0..TWO_POW_53).contains(&self.0)).then_some(self.0 as u64)
     }
     #[allow(clippy::cast_possible_truncation)]
     fn as_i64(&self) -> Option<i64> {
-        (self.0.fract() == 0.0).then_some(self.0 as i64)
+        (self.0.fract() == 0.0 && self.0.abs() < TWO_POW_53).then_some(self.0 as i64)
     }
     fn as_f64(&self) -> Option<f64> {
         Some(self.0)
     }
     fn as_str(&self) -> Cow<'_, str> {
-        Cow::Owned(self.0.to_string())
+        Cow::Owned(format!("{:?}", self.0))
     }
     fn to_number(&self) -> Cow<'_, serde_json::Number> {
         Cow::Owned(serde_json::Number::from_f64(self.0).expect("finite"))
@@ -532,6 +533,10 @@ fn unevaluated_items() -> Value {
 #[test_case(&unevaluated_properties(), &json!({"name": "a", "child": {"other": "b"}}), &["/child"]; "unevaluated properties, rejected")]
 #[test_case(&unevaluated_items(), &json!(["a", ["b", ["c"]]]), &[]; "unevaluated items, accepted")]
 #[test_case(&unevaluated_items(), &json!(["a", ["b", "c"]]), &[""]; "unevaluated items, rejected")]
+#[test_case(&json!({"multipleOf": 0.1, "minimum": 0.5}), &json!(1.1), &[]; "fraction, accepted")]
+#[test_case(&json!({"multipleOf": 0.1, "maximum": 1}), &json!(1.15), &["", ""]; "fraction, rejected")]
+// The float nearest to 1e23 is another integer.
+#[cfg_attr(not(feature = "arbitrary-precision"), test_case(&json!({"multipleOf": 5}), &json!(1e23), &[""]; "float with an exponent, rejected"))]
 fn nodes_without_identity_validate_like_serde_json(
     schema: &Value,
     instance: &Value,

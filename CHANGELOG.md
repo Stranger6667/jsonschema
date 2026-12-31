@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `json::JsonNumber::written_digits` for custom number types that keep numbers as they are written.
+
 ### Performance
 
 #### Building a validator
@@ -22,6 +26,9 @@
 
 - `evaluate` up to 17x faster, with less memory, for `contains` that rejects most items and for `if` that rejects the instance.
 - First `is_valid` call for `allOf` in time proportional to the number of properties its branches declare instead of the square of that number.
+- `uniqueItems` in time proportional to the number of items instead of its square for numbers that round to the same `f64`, with the `arbitrary-precision` feature.
+- `multipleOf` with a fractional divisor up to 7x faster, and up to 70x faster with the `arbitrary-precision` feature.
+- `const`, `enum` and numeric bounds with fractions up to 20x faster with the `arbitrary-precision` feature.
 - Validating JSON text up to 18x faster on objects checked against `required` with more than 16 names.
 - `evaluate` up to 10% faster, with up to 59% fewer allocations, for schemas with `properties`.
 
@@ -55,6 +62,15 @@
 - Built-in `properties` and `patternProperties` applied beside `additionalProperties` when a custom keyword replaces them.
 - `validate` naming only the first of several unexpected properties in the error for `additionalProperties: false`.
 - Valid objects rejected when a `required` behind a `$ref` lists the same name twice.
+
+#### Numbers
+
+- Wrong results for numbers past `f64` range or precision in `const`, `enum`, `uniqueItems`, `type: integer`, `multipleOf` and numeric bounds when another crate in the build enables `serde_json/arbitrary_precision` while the `arbitrary-precision` feature is off.
+- `canonicalize` rounding numbers past `f64` range or precision when another crate in the build enables `serde_json/arbitrary_precision` while the `arbitrary-precision` feature is off.
+- `canonical::json::to_string` writing equal numbers, such as `1.0` and `1`, differently when another crate in the build enables `serde_json/arbitrary_precision` while the `arbitrary-precision` feature is off.
+- Wrong results for `Jsonb` numbers past `f64` precision in `const`, `enum`, `multipleOf` and numeric bounds without the `arbitrary-precision` feature.
+- Size keywords such as `maxLength` failing to build for a value past `f64`, such as `1e400`, with the `arbitrary-precision` feature.
+- Draft 4 `type: integer` accepting floats between 2^63 and 2^64, such as `1e19`, without the `arbitrary-precision` feature.
 
 #### Recursive schemas and instances
 
@@ -115,6 +131,7 @@
 - `Pyo3` and `Magnus` validators failing to compile for Draft 2019-09 schemas with `$recursiveAnchor` and `unevaluatedProperties` or `unevaluatedItems`.
 - `#[jsonschema::validator]` ignoring a non-string `contentEncoding` or `contentMediaType` in Draft 2019-09 and later instead of failing the build.
 - `#[jsonschema::validator]` ignoring a non-boolean `exclusiveMinimum` or `exclusiveMaximum` in Draft 4 instead of failing the build.
+- `#[jsonschema::validator]` accepting a number that only rounds to the integer `const` or `enum` of a `oneOf` branch, such as Python's `Decimal("1.00000000000000000000001")` for `1`.
 - `#[jsonschema::validator]` building without an error for an invalid `type` beside keywords such as `items` or `minLength`.
 
 #### Canonicalization

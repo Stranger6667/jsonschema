@@ -22,6 +22,9 @@
 
 - `evaluate` up to 17x faster, with less memory, for `contains` that rejects most items and for `if` that rejects the instance.
 - First `is_valid` call for `allOf` in time proportional to the number of properties its branches declare instead of the square of that number.
+- `uniqueItems` in time proportional to the number of items instead of its square for numbers that round to the same double.
+- `multipleOf` with a fractional divisor up to 70x faster.
+- `const`, `enum` and numeric bounds with fractions up to 10x faster.
 - `iter_errors` up to 8% faster when it reports many errors.
 - `JsonTextValidator` up to 18x faster on objects checked against `required` with more than 16 names.
 - `JsonTextValidator.iter_errors` in time proportional to the number of errors inside a large array or object instead of its square.
@@ -51,6 +54,10 @@
 - `hostname` accepting Punycode labels that decode to a label with `--` in the 3rd and 4th positions, such as `xn--aa---o47jg78q`, in Draft 7 and later.
 - Valid `pattern` with a lookaround, an unescaped `]` and a control character escape, such as `(?=])\cA`, rejected as an invalid regular expression.
 - Valid objects rejected when a `required` behind a `$ref` lists the same name twice.
+
+#### Numbers
+
+- Size keywords such as `maxLength` failing to build for a value past the range of a double, such as `1e400`.
 
 #### Recursive schemas and instances
 

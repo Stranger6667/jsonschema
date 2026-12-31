@@ -1,6 +1,10 @@
-use crate::cmp;
+use crate::{
+    cmp,
+    decimal::{hash_short, Decimal},
+    JsonNumber,
+};
 use ahash::{AHashSet, AHasher};
-use serde_json::{map, Map, Value};
+use serde_json::{map, Map, Number, Value};
 use std::{
     borrow::Borrow,
     hash::{Hash, Hasher},
@@ -29,12 +33,7 @@ fn hash_nested<H: Hasher>(value: &Value, state: &mut H, depth: u32) {
     match value {
         Value::Null => state.write_u32(3_221_225_473), // chosen randomly
         Value::Bool(item) => item.hash(state),
-        Value::Number(item) => {
-            // `None` only for a number past `f64`.
-            if let Some(number) = item.as_f64() {
-                number_bits(number).hash(state);
-            }
-        }
+        Value::Number(item) => hash_number(item, state),
         Value::String(item) => item.hash(state),
         Value::Array(items) => {
             if depth == cmp::RECURSION_DEPTH {
@@ -62,6 +61,60 @@ fn hash_nested<H: Hasher>(value: &Value, state: &mut H, depth: u32) {
             }
         }
     }
+}
+
+/// Normal floats tell apart all numbers of up to this many significant digits.
+const F64_DIGITS: usize = 15;
+/// The first integer with more digits than that.
+const F64_DIGITS_END: u64 = 1_000_000_000_000_000;
+
+fn normal_f64(text: &str) -> Option<f64> {
+    text.parse().ok().filter(|float: &f64| float.is_normal())
+}
+
+pub(crate) fn hash_number<H: Hasher>(number: &Number, state: &mut H) {
+    if let Some(text) = number.written_digits() {
+        if text.len() > F64_DIGITS {
+            hash_long_number(number, &text, state);
+        } else if let Some(float) = normal_f64(&text) {
+            float.to_bits().hash(state);
+        } else {
+            Decimal::parse(&text).hash(state);
+        }
+    } else {
+        let float = number
+            .as_f64()
+            .expect("a number without text is held as a float");
+        number_bits(float).hash(state);
+    }
+}
+
+// Many numbers with more digits can share one `f64`. Equal numbers have the same count of digits,
+// so `1` and `1.00000000000000000` hash alike.
+#[inline(never)]
+fn hash_long_number<H: Hasher>(number: &Number, text: &str, state: &mut H) {
+    // An integer has its digits without another walk over the text.
+    let integer = number
+        .as_i64()
+        .map(|integer| (integer.unsigned_abs(), integer < 0))
+        .or_else(|| number.as_u64().map(|integer| (integer, false)));
+    if let Some((mut digits, negative)) = integer.filter(|(digits, _)| *digits >= F64_DIGITS_END) {
+        let mut exponent = 0;
+        while digits % 10 == 0 {
+            digits /= 10;
+            exponent += 1;
+        }
+        if digits >= F64_DIGITS_END {
+            return hash_short(digits, exponent, negative, state);
+        }
+    }
+    let decimal = Decimal::parse(text);
+    if decimal.count() <= F64_DIGITS {
+        if let Some(float) = normal_f64(text) {
+            return float.to_bits().hash(state);
+        }
+    }
+    decimal.hash(state);
 }
 
 /// A container being hashed, with the members still to visit.
@@ -154,7 +207,7 @@ fn hash_on_heap(container: Hashing<'_>) -> u64 {
 }
 
 // `0` and `-0.0` are equal numbers, so they must hash alike.
-pub(crate) fn number_bits(number: f64) -> u64 {
+fn number_bits(number: f64) -> u64 {
     if number == 0.0 {
         0
     } else {
@@ -233,7 +286,13 @@ mod tests {
 
     #[cfg(feature = "arbitrary-precision")]
     #[test_case("1e400", "10e399" => false; "one value written two ways")]
+    #[test_case("77", "77.0000000000000000" => false; "few digits and a long text")]
+    #[test_case("1000000000000000", "1e15" => false; "integer past fifteen digits that ends in zeros")]
+    #[test_case("12345678901234567800", "123456789012345678e2" => false; "integer past fifteen digits")]
+    #[test_case("-1234567890123456789", "-1234567890123456789.0" => false; "negative integer past fifteen digits")]
+    #[test_case("123456789012345678901234567890", "12345678901234567890123456789e1" => false; "more digits than an integer type holds")]
     #[test_case("1e400", "2e400" => true; "different values")]
+    #[test_case("1e99999999999999999999", "0.1e100000000000000000000" => false; "one value with an exponent past i64")]
     fn numbers_past_f64_beyond_the_pairwise_threshold(first: &str, second: &str) -> bool {
         let mut items: Vec<Value> = (0..=ITEMS_SIZE_THRESHOLD).map(|i| json!(i)).collect();
         items.extend(

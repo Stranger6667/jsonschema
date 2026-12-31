@@ -1,4 +1,4 @@
-use std::{borrow::Cow, collections::HashSet, env, fs::File, io::BufReader, path::PathBuf};
+use std::{borrow::Cow, collections::HashSet, env, fs, path::PathBuf};
 
 use proc_macro2::TokenStream;
 use proc_macro_crate::{crate_name, FoundCrate};
@@ -14,7 +14,11 @@ mod codegen;
 mod context;
 #[cfg(test)]
 mod tests;
+mod written_numbers;
+
 use referencing::{uri, Draft, OpenApi, Registry, Uri};
+
+use crate::written_numbers::WrittenNumbers;
 
 /// Expand `#[jsonschema::validator(...)]`. `attr` is the attribute arguments, `item` the annotated
 /// struct; returns the struct with its generated impl (or a `compile_error!`).
@@ -42,7 +46,10 @@ pub mod bench {
     use referencing::{Draft, Registry, RegistryBuilder};
     use serde_json::Value;
 
-    use crate::context::{root_base_uri, CodegenConfig, MethodGates, PatternEngineConfig};
+    use crate::{
+        context::{root_base_uri, CodegenConfig, MethodGates, PatternEngineConfig},
+        written_numbers::WrittenNumbers,
+    };
 
     pub struct Input(CodegenConfig);
 
@@ -64,6 +71,7 @@ pub mod bench {
         Input(CodegenConfig {
             pointer: None,
             schema,
+            numbers: WrittenNumbers::default(),
             registry,
             base_uri,
             draft,
@@ -832,37 +840,72 @@ fn validator_impl(attr: &Config, input: &ItemStruct) -> syn::Result<proc_macro2:
 so the generated methods cannot depend on type parameters",
         ));
     }
-    let (schema, mut recompile_triggers): (
-        serde_json::Result<serde_json::Value>,
-        Vec<proc_macro2::TokenStream>,
-    ) = match &attr.source {
+    let (content, mut recompile_triggers) = match &attr.source {
         SchemaSource::Path(value) => {
             let path = resolve_schema_path(value)?;
-            let file = File::open(&path).map_err(|err| {
+            let content = fs::read_to_string(&path).map_err(|err| {
                 syn::Error::new_spanned(
                     value,
                     format!("Failed to read `{}`: {err}", path.display()),
                 )
             })?;
-            let reader = BufReader::new(file);
             let path = path.to_string_lossy();
             (
-                serde_json::from_reader(reader),
+                content,
                 vec![quote! {
                     const _: &str = include_str!(#path);
                 }],
             )
         }
-        SchemaSource::Schema(value) => {
-            let content = value.value();
-            (serde_json::from_str(&content), Vec::new())
-        }
+        SchemaSource::Schema(value) => (value.value(), Vec::new()),
     };
-
-    let schema = schema
-        .map_err(|err| err.to_string())
-        .and_then(reject_number_past_f64)
+    let mut schema = parse_document(&content)
         .map_err(|err| syn::Error::new_spanned(input, format!("Invalid JSON: {err}")))?;
+
+    let mut resources = Vec::with_capacity(attr.resources.len());
+    for entry in &attr.resources {
+        resources.push(match &entry.content {
+            ResourceContent::Schema(content) => {
+                let schema = parse_document(content).map_err(|err| {
+                    syn::Error::new(
+                        proc_macro2::Span::call_site(),
+                        format!("Invalid JSON for resource '{}': {err}", entry.uri),
+                    )
+                })?;
+                (Cow::Borrowed(content.as_str()), schema)
+            }
+            ResourceContent::Path(lit) => {
+                let path = resolve_schema_path(lit)?;
+                let content = fs::read_to_string(&path).map_err(|err| {
+                    syn::Error::new_spanned(lit, format!("Cannot open '{}': {err}", path.display()))
+                })?;
+                let schema = parse_document(&content).map_err(|err| {
+                    syn::Error::new_spanned(
+                        lit,
+                        format!("Invalid JSON in '{}': {err}", path.display()),
+                    )
+                })?;
+                let path_trigger = path.to_string_lossy();
+                recompile_triggers.push(quote! {
+                    const _: &str = include_str!(#path_trigger);
+                });
+                (Cow::Owned(content), schema)
+            }
+        });
+    }
+
+    let numbers = WrittenNumbers::new(
+        std::iter::once(content.as_str()).chain(resources.iter().map(|(content, _)| &**content)),
+    );
+    for (content, schema) in std::iter::once((content.as_str(), &mut schema)).chain(
+        resources
+            .iter_mut()
+            .map(|(content, schema)| (&**content, schema)),
+    ) {
+        if let Cow::Owned(replaced) = numbers.replace_in(content) {
+            *schema = parse_document(&replaced).expect("only its numbers are replaced");
+        }
+    }
 
     let name = &input.ident;
 
@@ -902,37 +945,7 @@ so the generated methods cannot depend on type parameters",
     }
     .map_err(registry_error)?;
 
-    for entry in &attr.resources {
-        let schema_value: serde_json::Value = match &entry.content {
-            ResourceContent::Schema(s) => serde_json::from_str(s)
-                .map_err(|e| e.to_string())
-                .and_then(reject_number_past_f64)
-                .map_err(|e| {
-                    syn::Error::new(
-                        proc_macro2::Span::call_site(),
-                        format!("Invalid JSON for resource '{}': {e}", entry.uri),
-                    )
-                })?,
-            ResourceContent::Path(lit) => {
-                let path = resolve_schema_path(lit)?;
-                let file = File::open(&path).map_err(|e| {
-                    syn::Error::new_spanned(lit, format!("Cannot open '{}': {e}", path.display()))
-                })?;
-                let path_trigger = path.to_string_lossy().to_string();
-                recompile_triggers.push(quote! {
-                    const _: &str = include_str!(#path_trigger);
-                });
-                serde_json::from_reader(BufReader::new(file))
-                    .map_err(|e| e.to_string())
-                    .and_then(reject_number_past_f64)
-                    .map_err(|e| {
-                        syn::Error::new_spanned(
-                            lit,
-                            format!("Invalid JSON in '{}': {e}", path.display()),
-                        )
-                    })?
-            }
-        };
+    for (entry, (_, schema_value)) in attr.resources.iter().zip(resources) {
         builder = if entry.openapi {
             builder.add(&entry.uri, OpenApi::document(schema_value))
         } else {
@@ -965,6 +978,7 @@ so the generated methods cannot depend on type parameters",
 
     let config = context::CodegenConfig {
         schema,
+        numbers,
         pointer,
         registry,
         base_uri,
@@ -1060,6 +1074,12 @@ so the generated methods cannot depend on type parameters",
 
         #tokens
     })
+}
+
+fn parse_document(content: &str) -> Result<Value, String> {
+    serde_json::from_str(content)
+        .map_err(|err| err.to_string())
+        .and_then(reject_number_past_f64)
 }
 
 // Without `arbitrary-precision`, a number past `f64` parses only when another crate in the build

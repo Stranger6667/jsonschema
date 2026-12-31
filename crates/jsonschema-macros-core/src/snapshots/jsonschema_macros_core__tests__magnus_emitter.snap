@@ -907,18 +907,7 @@ mod __validator_impl {
                                         },
                                     ))
                                     .and_then(|__value| __NodeExt::as_number(&__value))
-                                    .and_then(|__number| {
-                                        __NumberExt::as_i64(&__number)
-                                            .or_else(|| {
-                                                __NumberExt::as_f64(&__number)
-                                                    .and_then(|float| {
-                                                        (float.fract() == 0.0
-                                                            && float >= -9_223_372_036_854_775_808.0_f64
-                                                            && float < 9_223_372_036_854_775_808.0_f64)
-                                                            .then_some(float as i64)
-                                                    })
-                                            })
-                                    });
+                                    .and_then(|__number| __num::to_i64(&__number));
                                 let mut matched = (matches!(
                                     __one_of_discriminator, Some(1i64)
                                 ) && { is_branch_valid_0(instance) });
@@ -1341,18 +1330,7 @@ mod __validator_impl {
                                         },
                                     ))
                                     .and_then(|__value| __NodeExt::as_number(&__value))
-                                    .and_then(|__number| {
-                                        __NumberExt::as_i64(&__number)
-                                            .or_else(|| {
-                                                __NumberExt::as_f64(&__number)
-                                                    .and_then(|float| {
-                                                        (float.fract() == 0.0
-                                                            && float >= -9_223_372_036_854_775_808.0_f64
-                                                            && float < 9_223_372_036_854_775_808.0_f64)
-                                                            .then_some(float as i64)
-                                                    })
-                                            })
-                                    });
+                                    .and_then(|__number| __num::to_i64(&__number));
                                 let mut matched = (matches!(
                                     __one_of_discriminator, Some(1i64)
                                 ) && { is_branch_valid_0(instance) });
@@ -1382,18 +1360,7 @@ mod __validator_impl {
                                                 },
                                             ))
                                             .and_then(|__value| __NodeExt::as_number(&__value))
-                                            .and_then(|__number| {
-                                                __NumberExt::as_i64(&__number)
-                                                    .or_else(|| {
-                                                        __NumberExt::as_f64(&__number)
-                                                            .and_then(|float| {
-                                                                (float.fract() == 0.0
-                                                                    && float >= -9_223_372_036_854_775_808.0_f64
-                                                                    && float < 9_223_372_036_854_775_808.0_f64)
-                                                                    .then_some(float as i64)
-                                                            })
-                                                    })
-                                            });
+                                            .and_then(|__number| __num::to_i64(&__number));
                                         let mut __count = 0usize;
                                         if (matches!(__one_of_discriminator, Some(1i64))
                                             && { is_branch_valid_0(instance) })

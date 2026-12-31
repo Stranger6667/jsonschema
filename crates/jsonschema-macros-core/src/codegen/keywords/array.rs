@@ -96,7 +96,7 @@ pub(in super::super) fn compile<E: ValueEmitter>(
     if applicator_vocab_enabled && ctx.draft.supports_contains_keyword() {
         if let Some(contains_value) = schema.get("contains") {
             let mut limit = |keyword: &str| match parse_nonnegative_integer_keyword(
-                ctx.draft,
+                ctx,
                 ctx.keyword(schema, keyword)?,
             ) {
                 Ok(count) => Some(count),

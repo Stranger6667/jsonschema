@@ -396,6 +396,9 @@ fn objects_compare_keys_by_stored_bytes(left: &[u8], right: &[u8], unique: bool)
 #[test_case("1e30", &json!({"multipleOf": 1e20}), true; "a multiple of a divisor past 2^53")]
 #[test_case("1000000000000000000000000000001", &json!({"multipleOf": 1e20}), false; "one past a multiple of a divisor past 2^53")]
 #[test_case("1e400", &json!({"multipleOf": 1e20}), true; "a multiple past f64 of a divisor past 2^53")]
+#[test_case("4503599627370496.5", &json!({"multipleOf": 1}), false; "a fraction that rounds to an integer")]
+#[test_case("4503599627370496.5", &json!({"multipleOf": 1.5}), true; "a multiple of a fraction that rounds to an integer")]
+#[test_case("1e23", &json!({"multipleOf": 1e23}), true; "a divisor that prints as another number than it holds")]
 #[test_case("0", &json!({"multipleOf": 2}), true; "zero is a multiple of anything")]
 #[test_case("0", &json!({"multipleOf": 0.5}), true; "including a fractional divisor")]
 fn multiple_of_reads_the_digits_not_the_rounded_value(text: &str, schema: &Value, expected: bool) {
@@ -404,6 +407,38 @@ fn multiple_of_reads_the_digits_not_the_rounded_value(text: &str, schema: &Value
         .build(schema)
         .expect("schema builds");
     assert_eq!(validator.is_valid(Jsonb::root(&instance)), expected);
+}
+
+// `as_f64` rounds these to the number in the schema.
+#[test_case("0.99999999999999999999999", &json!({"const": 1}), false; "just below const")]
+#[test_case("1.0000000000000000000001", &json!({"enum": [1]}), false; "just above an enum value")]
+#[test_case("-1e-400", &json!({"minimum": 0}), false; "just below minimum")]
+#[test_case("9007199254740991.5", &json!({"minimum": 9_007_199_254_740_992_u64}), false; "fraction below minimum past 2^53")]
+#[test_case("1.0000000000000000000001", &json!({"maximum": 1}), false; "just above maximum")]
+#[test_case("-9223372036854775809", &json!({"exclusiveMaximum": i64::MIN}), true; "just below exclusiveMaximum")]
+#[test_case("1.0000000000000000000001", &json!({"exclusiveMinimum": 1}), true; "just above exclusiveMinimum")]
+#[test_case("99999999999999995000000", &json!({"maximum": 1e23}), true; "below maximum past u64")]
+fn comparisons_read_the_digits_not_the_rounded_value(text: &str, schema: &Value, expected: bool) {
+    let instance = encode_numeric_text_scalar(text, NumericForm::Long);
+    let validator = jsonschema::options_for::<Jsonb>()
+        .build(schema)
+        .expect("schema builds");
+    assert_eq!(validator.is_valid(Jsonb::root(&instance)), expected);
+}
+
+// Without `arbitrary-precision` the schema holds these rounded to `f64`.
+#[test_case("minimum", "0.12345678901234567890")]
+#[test_case("maximum", "3.14159265358979323846")]
+#[test_case("const", "100000000000000000001")]
+#[test_case("multipleOf", "3.14159265358979323846")]
+fn a_number_matches_itself_in_the_schema(keyword: &str, number: &str) {
+    let schema =
+        serde_json::from_str(&format!(r#"{{"{keyword}": {number}}}"#)).expect("valid JSON");
+    let instance = encode_numeric_text_scalar(number, NumericForm::Long);
+    let validator = jsonschema::options_for::<Jsonb>()
+        .build(&schema)
+        .expect("schema builds");
+    assert!(validator.is_valid(Jsonb::root(&instance)));
 }
 
 // Building the reported instance past `serde_json`'s nesting limit records a pending error.

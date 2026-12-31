@@ -5,8 +5,13 @@ expression: is_valid_body(schema)
 ---
 match instance {
             __Value::Number(n) => {
-                (__num::check_compiled_bound(n, 3u8, "1.5"))
-                    && (__num::check_compiled_bound(n, 1u8, "1.5"))
+                (__num::check_written_bound(n, __num::BoundOp::Gte, 1.5f64, "1.5"))
+                    && (__num::check_written_bound(
+                        n,
+                        __num::BoundOp::Lte,
+                        1.5f64,
+                        "1.5",
+                    ))
             }
             _ => false,
         }

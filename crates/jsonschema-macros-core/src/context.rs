@@ -11,7 +11,10 @@ use referencing::{
     parse_index, write_escaped_str, write_index, Draft, Registry, Uri, VocabularySet,
 };
 
-use crate::codegen::{emit::ValueEmitter, reads_level, CompiledExpr, EvaluatedBound};
+use crate::{
+    codegen::{emit::ValueEmitter, reads_level, CompiledExpr, EvaluatedBound},
+    written_numbers::WrittenNumbers,
+};
 
 /// `Deref`/`DerefMut` to `CompileContext` for a scope guard holding `ctx: &mut CompileContext`.
 macro_rules! impl_scope_guard {
@@ -212,6 +215,8 @@ impl Default for MethodGates {
 /// Immutable configuration built from macro attributes.
 pub(crate) struct CodegenConfig {
     pub(crate) schema: serde_json::Value,
+    /// The numbers in `schema` and `registry` that `f64` does not hold.
+    pub(crate) numbers: WrittenNumbers,
     /// Escaped JSON Pointer of the schema to generate code for, where it is not `schema` itself.
     pub(crate) pointer: Option<String>,
     pub(crate) registry: Registry<'static>,
