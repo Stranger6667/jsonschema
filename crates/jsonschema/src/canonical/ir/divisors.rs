@@ -58,6 +58,11 @@ impl Divisors {
         self.members.is_empty()
     }
 
+    /// Whether equality reads everything the set holds.
+    pub(super) fn compares_whole(&self) -> bool {
+        self.members == self.merged
+    }
+
     /// The divisors as a leaf is emitted and compared by.
     pub(crate) fn as_slice(&self) -> &[BoundRational] {
         &self.merged

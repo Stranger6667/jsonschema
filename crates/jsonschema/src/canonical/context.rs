@@ -19,7 +19,7 @@ use referencing::Draft;
 use crate::{
     canonical::{
         emptiness,
-        ir::{Schema, StringFormat},
+        ir::{NodeSharing, Schema, StringFormat},
         schema::DefinitionMap,
     },
     compiler::formats_are_assertions_by_default,
@@ -193,10 +193,10 @@ pub(crate) struct CanonicalizationContext {
     opened: RefCell<Vec<Arc<str>>>,
     /// Whether a containment proof took every intersection it was allowed.
     proof_outgrew: Cell<bool>,
-    /// Whether each target asked about so far names one this run cannot read, in its body or
-    /// through the targets that body names. A value is checked against one schema at every level
-    /// of the value, and each check asks about the same targets.
-    unreadable_targets: RefCell<AHashMap<Arc<str>, bool>>,
+    /// Whether each node asked about so far names a target this run cannot read, itself or through
+    /// the targets it names. A value is checked against one schema at every level of the value, and
+    /// each check asks about the same nodes.
+    unreadable: RefCell<AHashMap<Schema, bool>>,
     /// Intersections this run may still take before giving up. An `allOf` over unions multiplies them.
     intersections_left: Cell<u64>,
     /// Variants the conditional splits of this run may still produce. Nesting multiplies them.
@@ -213,6 +213,7 @@ pub(crate) struct CanonicalizationContext {
     searching_candidates: Cell<bool>,
     /// This run's settings reading no targets, built on first use.
     written: OnceCell<Box<CanonicalizationContext>>,
+    _node_sharing: NodeSharing,
 }
 
 /// Intersections one run may take before giving up and leaving the document `Raw`; a row of
@@ -291,8 +292,9 @@ impl CanonicalizationContext {
             attempted: RefCell::new(Vec::new()),
             opened: RefCell::new(Vec::new()),
             proof_outgrew: Cell::new(false),
-            unreadable_targets: RefCell::new(AHashMap::new()),
+            unreadable: RefCell::new(AHashMap::new()),
             written: OnceCell::new(),
+            _node_sharing: NodeSharing::start(),
         }
     }
 
@@ -352,7 +354,7 @@ impl CanonicalizationContext {
         self.generation = next_generation();
         self.guarded.take();
         self.decided.get_mut().clear();
-        self.unreadable_targets.get_mut().clear();
+        self.unreadable.get_mut().clear();
         Arc::make_mut(definitions)
     }
 
@@ -391,16 +393,16 @@ impl CanonicalizationContext {
         self.definitions.as_ref()?.get(uri)
     }
 
-    /// Whether the target `uri` names holds a pointer this run cannot read, where
-    /// [`Self::remember_unreadable_target`] recorded it.
-    pub(crate) fn unreadable_target(&self, uri: &str) -> Option<bool> {
-        self.unreadable_targets.borrow().get(uri).copied()
+    /// Whether `schema` holds a pointer this run cannot read, where
+    /// [`Self::remember_unreadable`] recorded it.
+    pub(crate) fn holds_unreadable(&self, schema: &Schema) -> Option<bool> {
+        self.unreadable.borrow().get(schema).copied()
     }
 
-    pub(crate) fn remember_unreadable_target(&self, uri: &Arc<str>, unreadable: bool) {
-        self.unreadable_targets
+    pub(crate) fn remember_unreadable(&self, schema: &Schema, unreadable: bool) {
+        self.unreadable
             .borrow_mut()
-            .insert(Arc::clone(uri), unreadable);
+            .insert(schema.clone(), unreadable);
     }
 
     /// The body `uri` names where a containment proof may assume it inside another target, cycle

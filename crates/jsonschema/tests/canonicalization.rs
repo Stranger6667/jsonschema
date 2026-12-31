@@ -10307,6 +10307,80 @@ fn satisfiability_reads_a_value_against_definitions_every_level_shares() {
     assert_eq!(canonical.satisfiability(), Satisfiability::Yes);
 }
 
+// The schemas below name each definition twice, so the paths to the innermost one double per level
+// while the definitions stay at most two per level.
+const SHARED_LEVELS: usize = 32;
+
+fn definitions_for_maps_and_lists(innermost: &Value) -> Value {
+    let mut definitions = Map::new();
+    for level in 0..SHARED_LEVELS {
+        let next = json!({"$ref": format!("#/$defs/Map{}", level + 1)});
+        let list = json!({"$ref": format!("#/$defs/List{level}")});
+        definitions.insert(
+            format!("Map{level}"),
+            json!({
+                "additionalProperties": next,
+                "properties": {"name": {"type": "integer"}},
+                "items": [list],
+                "if": false,
+                "else": list
+            }),
+        );
+        definitions.insert(
+            format!("List{level}"),
+            json!({"additionalProperties": false, "items": next, "maximum": 0}),
+        );
+    }
+    definitions.insert(format!("Map{SHARED_LEVELS}"), innermost.clone());
+    json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "$defs": definitions,
+        "$ref": "#/$defs/Map0"
+    })
+}
+
+fn definitions_for_a_value_and_its_first_item(innermost: &Value) -> Value {
+    let mut definitions = Map::new();
+    for level in 0..SHARED_LEVELS {
+        let list = json!({"$ref": format!("#/$defs/List{level}")});
+        definitions.insert(
+            format!("Both{level}"),
+            json!({"allOf": [list], "prefixItems": [list]}),
+        );
+        definitions.insert(
+            format!("List{level}"),
+            json!({"items": {"$ref": format!("#/$defs/Both{}", level + 1)}}),
+        );
+    }
+    definitions.insert(format!("Both{SHARED_LEVELS}"), innermost.clone());
+    json!({"$defs": definitions, "$ref": "#/$defs/Both0"})
+}
+
+#[test_case(definitions_for_maps_and_lists; "maps and lists")]
+#[test_case(definitions_for_a_value_and_its_first_item; "a value and its first item")]
+fn comparing_schemas_whose_levels_share_definitions(document: fn(&Value) -> Value) {
+    let wide = document(&json!({"required": ["name"]}));
+    let narrow = document(&json!({"required": ["id", "name"]}));
+    let wide_canonical = canonicalize(&wide).expect("canonicalizes");
+    let narrow_canonical = canonicalize(&narrow).expect("canonicalizes");
+    assert_eq!(
+        wide_canonical,
+        canonicalize(&wide).expect("canonicalizes again")
+    );
+    assert_eq!(
+        wide_canonical.covers(&narrow_canonical).expect("compares"),
+        Containment::Yes
+    );
+    assert_ne!(
+        narrow_canonical.covers(&wide_canonical).expect("compares"),
+        Containment::Yes
+    );
+    let intersection = wide_canonical
+        .intersect(&narrow_canonical)
+        .expect("intersects");
+    assert_eq!(intersection.satisfiability(), Satisfiability::Yes);
+}
+
 fn expression_tree(choice: &str, required: &[&str]) -> Value {
     json!({
         "$ref": "#/$defs/Root",

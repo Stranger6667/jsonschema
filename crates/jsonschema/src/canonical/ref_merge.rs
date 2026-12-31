@@ -16,8 +16,8 @@ use crate::canonical::{
     context::CanonicalizationContext,
     emptiness::{self, DependencyOrder, KnownTargets},
     ir::{
-        ArrayLeaf, ContainsConstraint, Distinctness, ObjectLeaf, ObjectViolation, PropertyMap,
-        Schema, SchemaKind,
+        ArrayLeaf, ContainsConstraint, Distinctness, NodeResults, Nodes, ObjectLeaf,
+        ObjectViolation, PropertyMap, Schema, SchemaKind,
     },
     negate,
     parse::{self, Assumptions, ParseOutput, Pruning},
@@ -463,10 +463,22 @@ impl Readers {
     }
 }
 
+/// What merging one body reads, and what it has merged so far.
+struct MergeWalk<'a> {
+    definitions: &'a DefinitionMap,
+    /// Resolves references, which lets an `allOf` merge.
+    ctx: &'a CanonicalizationContext,
+    /// Resolves none. The union and negation steps run against it, since a resolving union would
+    /// replace a branch with the schema it references, which the parse never does.
+    plain: &'a CanonicalizationContext,
+    /// The keys whose body in `definitions` is `false`.
+    empty_bodies: &'a BTreeSet<Arc<str>>,
+    /// The result for each node the walk can come to again.
+    merged: NodeResults<Option<Schema>>,
+}
+
 /// `merge_nested_all_of` until it stops changing, since one round's rebuilt leaves can hold
 /// `allOf`s the next round merges. `None` where the first round changes nothing.
-///
-/// `empty_bodies` holds the keys whose body in `definitions` is `false`.
 fn merge_until_stable(
     schema: &Schema,
     definitions: &DefinitionMap,
@@ -474,10 +486,17 @@ fn merge_until_stable(
     plain: &CanonicalizationContext,
     empty_bodies: &BTreeSet<Arc<str>>,
 ) -> Option<Schema> {
+    let mut walk = MergeWalk {
+        definitions,
+        ctx,
+        plain,
+        empty_bodies,
+        merged: NodeResults::new(),
+    };
     let mut merged: Option<Schema> = None;
     for _ in 0..MERGE_ROUNDS {
         let current = merged.as_ref().unwrap_or(schema);
-        let Some(next) = merge_nested_all_of(current, definitions, ctx, plain, empty_bodies) else {
+        let Some(next) = merge_nested_all_of(current, &mut walk) else {
             break;
         };
         merged = Some(next);
@@ -535,96 +554,73 @@ fn reads_only(schema: &Schema, definitions: &DefinitionMap) -> bool {
         && mergeable(schema)
 }
 
+/// A reference is read through everywhere but in the names and the violations of an object.
 fn mergeable(schema: &Schema) -> bool {
-    match schema.kind() {
-        SchemaKind::Not(inner) | SchemaKind::TypedGroup { body: inner, .. } => mergeable(inner),
-        SchemaKind::AllOf(branches) | SchemaKind::AnyOf(branches) => {
-            branches.as_slice().iter().all(mergeable)
-        }
-        SchemaKind::OneOf(branches) => branches.iter().all(mergeable),
-        SchemaKind::Array(leaf) => {
-            let leaf = leaf.get();
-            leaf.prefix
-                .iter()
-                .chain(leaf.items.iter())
-                .chain(leaf.contains.iter().map(|contains| &contains.schema))
-                .all(mergeable)
-        }
-        SchemaKind::Object(leaf) => {
-            let leaf = leaf.get();
-            leaf.property_names
-                .as_ref()
-                .is_none_or(|names| !algebra::contains_reference(names))
-                && leaf.violations.iter().all(|violation| match violation {
-                    ObjectViolation::NameFails(names) => !algebra::contains_reference(names),
-                    ObjectViolation::UndeclaredValueFails { additional, .. } => {
-                        !algebra::contains_reference(additional)
-                    }
-                    ObjectViolation::PatternValueFails { schema, .. } => {
-                        !algebra::contains_reference(schema)
-                    }
-                })
-                && leaf
-                    .properties
-                    .values()
-                    .chain(leaf.pattern_properties.values())
-                    .chain(leaf.additional.iter())
-                    .all(mergeable)
-        }
-        SchemaKind::Reference(_)
-        | SchemaKind::MultiType(_)
-        | SchemaKind::String(_)
-        | SchemaKind::Integer(_)
-        | SchemaKind::Number(_)
-        | SchemaKind::Const(_)
-        | SchemaKind::Enum(_)
-        | SchemaKind::True
-        | SchemaKind::False
-        | SchemaKind::Raw(_) => true,
-    }
+    Nodes::of(schema).all(|node| {
+        let SchemaKind::Object(leaf) = node.kind() else {
+            return true;
+        };
+        let leaf = leaf.get();
+        leaf.property_names
+            .iter()
+            .chain(leaf.violations.iter().map(|violation| match violation {
+                ObjectViolation::NameFails(schema)
+                | ObjectViolation::PatternValueFails { schema, .. } => schema,
+                ObjectViolation::UndeclaredValueFails { additional, .. } => additional,
+            }))
+            .all(|schema| !schema.contains_reference())
+    })
 }
 
 /// `schema` with every `allOf` below it merged, or `None` where that leaves it as it is.
-///
-/// `ctx` resolves references, which lets an `allOf` merge. `plain` does not; the union
-/// and negation steps run against it, since a resolving union would replace a branch with the
-/// schema it references, which the parse never does.
-fn merge_nested_all_of(
-    schema: &Schema,
-    definitions: &DefinitionMap,
-    ctx: &CanonicalizationContext,
-    plain: &CanonicalizationContext,
-    empty_bodies: &BTreeSet<Arc<str>>,
-) -> Option<Schema> {
+fn merge_nested_all_of(schema: &Schema, walk: &mut MergeWalk<'_>) -> Option<Schema> {
+    if !schema.recurs() {
+        return merge_node(schema, walk);
+    }
+    if let Some(known) = walk.merged.get(schema) {
+        return known.clone();
+    }
+    let merged = merge_node(schema, walk);
+    walk.merged.remember(schema, merged.clone());
+    merged
+}
+
+fn merge_node(schema: &Schema, walk: &mut MergeWalk<'_>) -> Option<Schema> {
+    let MergeWalk {
+        definitions,
+        ctx,
+        plain,
+        empty_bodies,
+        ..
+    } = *walk;
     let merged = match schema.kind() {
         SchemaKind::AllOf(branches) => {
-            let merged_branches =
-                match merge_each(branches.as_slice(), definitions, ctx, plain, empty_bodies) {
-                    Some(merged_branches) => merged_branches,
-                    // Nothing changed below and no branch resolves: leave it alone.
-                    None if !branches
-                        .as_slice()
-                        .iter()
-                        .any(|branch| names_a_body(branch, ctx)) =>
-                    {
-                        return None;
-                    }
-                    None => branches.as_slice().to_vec(),
-                };
+            let merged_branches = match merge_each(branches.as_slice(), walk) {
+                Some(merged_branches) => merged_branches,
+                // Nothing changed below and no branch resolves: leave it alone.
+                None if !branches
+                    .as_slice()
+                    .iter()
+                    .any(|branch| names_a_body(branch, ctx)) =>
+                {
+                    return None;
+                }
+                None => branches.as_slice().to_vec(),
+            };
             merged_branches
                 .into_iter()
                 .reduce(|left, right| algebra::intersect(left, right, ctx))?
         }
         SchemaKind::AnyOf(branches) => {
-            let union = merge_each(branches.as_slice(), definitions, ctx, plain, empty_bodies)?;
+            let union = merge_each(branches.as_slice(), walk)?;
             algebra::union(union, plain)
         }
         SchemaKind::OneOf(branches) => {
-            let choice = match merge_each(branches, definitions, ctx, plain, empty_bodies) {
+            let choice = match merge_each(branches, walk) {
                 Some(choice) => choice,
                 // The parse built this `oneOf` from these same branches, and with no reference
                 // among them nothing the merge knows can decide it differently.
-                None if !branches.iter().any(algebra::contains_reference) => return None,
+                None if !branches.iter().any(Schema::contains_reference) => return None,
                 None => branches.clone(),
             };
             // Built the way the parse builds a `oneOf`: merging can leave branches repeated or
@@ -639,10 +635,10 @@ fn merge_nested_all_of(
             )?
         }
         SchemaKind::Not(inner) => {
-            let body = match merge_nested_all_of(inner, definitions, ctx, plain, empty_bodies) {
+            let body = match merge_nested_all_of(inner, walk) {
                 Some(body) => body,
                 // A body the parse could not read through, being on a cycle, may have left it.
-                None if !algebra::contains_reference(inner) => return None,
+                None if !inner.contains_reference() => return None,
                 None => inner.clone(),
             };
             // The merged body may have a direct negation, or accept nothing: wrapping it as is
@@ -652,17 +648,15 @@ fn merge_nested_all_of(
         }
         SchemaKind::Array(leaf) => {
             let leaf = leaf.get();
-            let prefix = merge_each(&leaf.prefix, definitions, ctx, plain, empty_bodies);
+            let prefix = merge_each(&leaf.prefix, walk);
             let items = leaf
                 .items
                 .as_ref()
-                .map(|schema| merge_nested_all_of(schema, definitions, ctx, plain, empty_bodies));
+                .map(|schema| merge_nested_all_of(schema, walk));
             let contains: Vec<Option<Schema>> = leaf
                 .contains
                 .iter()
-                .map(|contains| {
-                    merge_nested_all_of(&contains.schema, definitions, ctx, plain, empty_bodies)
-                })
+                .map(|contains| merge_nested_all_of(&contains.schema, walk))
                 .collect();
             // Beside `contains` or `uniqueItems`, a pointer in the tail or in a `contains` entry
             // bounds the length through its target, which only the resolving run can read.
@@ -707,17 +701,12 @@ fn merge_nested_all_of(
         }
         SchemaKind::Object(leaf) => {
             let leaf = leaf.get();
-            let properties = merge_entries(&leaf.properties, definitions, ctx, plain, empty_bodies);
-            let pattern_properties = merge_entries(
-                &leaf.pattern_properties,
-                definitions,
-                ctx,
-                plain,
-                empty_bodies,
-            );
-            let additional = leaf.additional.as_ref().and_then(|schema| {
-                merge_nested_all_of(schema, definitions, ctx, plain, empty_bodies)
-            });
+            let properties = merge_entries(&leaf.properties, walk);
+            let pattern_properties = merge_entries(&leaf.pattern_properties, walk);
+            let additional = leaf
+                .additional
+                .as_ref()
+                .and_then(|schema| merge_nested_all_of(schema, walk));
             if properties.is_none() && pattern_properties.is_none() && additional.is_none() {
                 return None;
             }
@@ -756,19 +745,10 @@ fn merge_nested_all_of(
 }
 
 /// `branches` each merged, or `None` where none of them changes.
-fn merge_each(
-    branches: &[Schema],
-    definitions: &DefinitionMap,
-    ctx: &CanonicalizationContext,
-    plain: &CanonicalizationContext,
-    empty_bodies: &BTreeSet<Arc<str>>,
-) -> Option<Vec<Schema>> {
+fn merge_each(branches: &[Schema], walk: &mut MergeWalk<'_>) -> Option<Vec<Schema>> {
     let mut merged: Option<Vec<Schema>> = None;
     for (index, branch) in branches.iter().enumerate() {
-        match (
-            merge_nested_all_of(branch, definitions, ctx, plain, empty_bodies),
-            &mut merged,
-        ) {
+        match (merge_nested_all_of(branch, walk), &mut merged) {
             (Some(branch), Some(merged)) => merged.push(branch),
             (Some(branch), None) => {
                 let mut changed = Vec::with_capacity(branches.len());
@@ -784,19 +764,10 @@ fn merge_each(
 }
 
 /// `map` with each entry merged, or `None` where none of them changes.
-fn merge_entries(
-    map: &PropertyMap,
-    definitions: &DefinitionMap,
-    ctx: &CanonicalizationContext,
-    plain: &CanonicalizationContext,
-    empty_bodies: &BTreeSet<Arc<str>>,
-) -> Option<PropertyMap> {
+fn merge_entries(map: &PropertyMap, walk: &mut MergeWalk<'_>) -> Option<PropertyMap> {
     let mut merged: Option<Vec<(Arc<str>, Schema)>> = None;
     for (index, (key, schema)) in map.iter().enumerate() {
-        match (
-            merge_nested_all_of(schema, definitions, ctx, plain, empty_bodies),
-            &mut merged,
-        ) {
+        match (merge_nested_all_of(schema, walk), &mut merged) {
             (Some(schema), Some(merged)) => merged.push((Arc::clone(key), schema)),
             (Some(schema), None) => {
                 let mut changed = Vec::with_capacity(map.len());

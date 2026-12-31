@@ -11,7 +11,7 @@ use crate::{
         draft4, emptiness,
         ir::{
             ArrayLeaf, BoundCardinality, BoundRational, CanonicalJson, ContainsConstraint,
-            Distinctness, Divisors, ExcludedDivisors, IntegerLeaf, NumberLeaf, ObjectLeaf,
+            Distinctness, Divisors, ExcludedDivisors, IntegerLeaf, Nodes, NumberLeaf, ObjectLeaf,
             ObjectViolation, Schema, SchemaKind, StringFormat, StringLeaf,
         },
         keywords, DefinitionMap, CANONICAL_REFERENCE_PREFIX, ROOT_DEFINITION_KEY,
@@ -59,45 +59,37 @@ pub(crate) fn reachable_definitions<'a>(
 /// lacks would be a keyword the draft ignores.
 // e.g.  Draft 7 has no `minContains`, and Draft 4 no way to say "every key is at most 3 long"
 pub(crate) fn has_keywords_for(schema: &Schema, draft: Draft) -> bool {
-    let holds = |schema: &Schema| has_keywords_for(schema, draft);
+    Nodes::of(schema).all(|node| has_own_keywords_for(node.kind(), draft))
+}
+
+/// Whether `draft` has a keyword for everything `kind` holds beside its subschemas.
+fn has_own_keywords_for(kind: &SchemaKind, draft: Draft) -> bool {
     let names_keys =
         |names: &Schema| !matches!(draft, Draft::Draft4) || draft4_key_clauses(names).is_some();
-    match schema.kind() {
-        SchemaKind::Not(inner) | SchemaKind::TypedGroup { body: inner, .. } => holds(inner),
-        SchemaKind::AllOf(branches) | SchemaKind::AnyOf(branches) => {
-            branches.as_slice().iter().all(holds)
-        }
-        SchemaKind::OneOf(branches) => branches.iter().all(holds),
+    match kind {
         SchemaKind::Array(leaf) => {
-            let leaf = leaf.get();
-            let counts_matches = !matches!(draft, Draft::Draft4 | Draft::Draft6 | Draft::Draft7);
-            leaf.contains
-                .iter()
-                .all(|entry| counts_matches || (entry.minimum.is_none() && entry.maximum.is_none()))
-                && leaf
-                    .prefix
+            !matches!(draft, Draft::Draft4 | Draft::Draft6 | Draft::Draft7)
+                || leaf
+                    .get()
+                    .contains
                     .iter()
-                    .chain(&leaf.items)
-                    .chain(leaf.contains.iter().map(|entry| &entry.schema))
-                    .all(holds)
+                    .all(|entry| entry.minimum.is_none() && entry.maximum.is_none())
         }
         SchemaKind::Object(leaf) => {
             let leaf = leaf.get();
             leaf.property_names.iter().all(names_keys)
                 && leaf.violations.iter().all(|violation| match violation {
-                    ObjectViolation::NameFails(names) => names_keys(names) && holds(names),
-                    ObjectViolation::PatternValueFails { schema, .. } => holds(schema),
-                    ObjectViolation::UndeclaredValueFails { additional, .. } => holds(additional),
+                    ObjectViolation::NameFails(names) => names_keys(names),
+                    ObjectViolation::PatternValueFails { .. }
+                    | ObjectViolation::UndeclaredValueFails { .. } => true,
                 })
-                && leaf
-                    .property_names
-                    .iter()
-                    .chain(leaf.properties.values())
-                    .chain(leaf.pattern_properties.values())
-                    .chain(&leaf.additional)
-                    .all(holds)
         }
-        SchemaKind::MultiType(_)
+        SchemaKind::Not(_)
+        | SchemaKind::TypedGroup { .. }
+        | SchemaKind::AllOf(_)
+        | SchemaKind::AnyOf(_)
+        | SchemaKind::OneOf(_)
+        | SchemaKind::MultiType(_)
         | SchemaKind::String(_)
         | SchemaKind::Integer(_)
         | SchemaKind::Number(_)
@@ -263,18 +255,13 @@ pub(crate) fn strings_have_an_asserting_draft(
     draft: Draft,
     asserts_formats: bool,
 ) -> bool {
-    let mut pending = vec![schema];
-    while let Some(schema) = pending.pop() {
-        if let SchemaKind::String(leaf) = schema.kind() {
-            let leaf = leaf.get();
-            if !asserts_keywords_of(leaf, draft, asserts_formats) && asserting_draft(leaf).is_none()
-            {
-                return false;
-            }
-        }
-        list_subschemas(schema.kind(), &mut pending);
-    }
-    true
+    Nodes::of(schema).all(|node| {
+        let SchemaKind::String(leaf) = node.kind() else {
+            return true;
+        };
+        let leaf = leaf.get();
+        asserts_keywords_of(leaf, draft, asserts_formats) || asserting_draft(leaf).is_some()
+    })
 }
 
 /// Starts the `$id` of a schema written as a Draft 4 resource to tell `1` from `1.0`.
@@ -378,7 +365,7 @@ struct Holder<'a> {
 fn emit_listed(root: &SchemaKind, draft: Draft, resources: &OtherDrafts) -> Value {
     let mut subschemas = Vec::new();
     let mut values = Vec::new();
-    list_subschemas(root, &mut subschemas);
+    root.each_subschema(|subschema| subschemas.push(subschema));
     let mut holders = vec![Holder {
         kind: root,
         first_subschema: 0,
@@ -390,7 +377,7 @@ fn emit_listed(root: &SchemaKind, draft: Draft, resources: &OtherDrafts) -> Valu
         if let Some(subschema) = subschemas.get(next) {
             let kind = subschema.kind();
             let first_subschema = subschemas.len();
-            list_subschemas(kind, &mut subschemas);
+            kind.each_subschema(|subschema| subschemas.push(subschema));
             holders.push(Holder {
                 kind,
                 first_subschema,
@@ -409,48 +396,6 @@ fn emit_listed(root: &SchemaKind, draft: Draft, resources: &OtherDrafts) -> Valu
             return value;
         }
         values.push(value);
-    }
-}
-
-/// Append the subschemas `kind` holds, in the order emitting it places them.
-pub(crate) fn list_subschemas<'a>(kind: &'a SchemaKind, listed: &mut Vec<&'a Schema>) {
-    match kind {
-        SchemaKind::True
-        | SchemaKind::False
-        | SchemaKind::Const(_)
-        | SchemaKind::Enum(_)
-        | SchemaKind::String(_)
-        | SchemaKind::Integer(_)
-        | SchemaKind::Number(_)
-        | SchemaKind::MultiType(_)
-        | SchemaKind::Reference(_)
-        | SchemaKind::Raw(_) => {}
-        SchemaKind::TypedGroup { body, .. } => listed.push(body),
-        SchemaKind::Not(schema) => listed.push(schema),
-        SchemaKind::AllOf(branches) | SchemaKind::AnyOf(branches) => {
-            listed.extend(branches.as_slice());
-        }
-        SchemaKind::OneOf(branches) => listed.extend(branches.iter()),
-        SchemaKind::Array(leaf) => {
-            let leaf = leaf.get();
-            listed.extend(&leaf.prefix);
-            listed.extend(&leaf.items);
-            listed.extend(leaf.contains.iter().map(|entry| &entry.schema));
-        }
-        SchemaKind::Object(leaf) => {
-            let leaf = leaf.get();
-            listed.extend(&leaf.property_names);
-            listed.extend(leaf.properties.values());
-            listed.extend(leaf.pattern_properties.values());
-            listed.extend(&leaf.additional);
-            listed.extend(leaf.violations.iter().map(|violation| match violation {
-                ObjectViolation::NameFails(schema)
-                | ObjectViolation::UndeclaredValueFails {
-                    additional: schema, ..
-                }
-                | ObjectViolation::PatternValueFails { schema, .. } => schema,
-            }));
-        }
     }
 }
 

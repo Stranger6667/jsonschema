@@ -314,7 +314,7 @@ fn restrictions_where_differing(
             // target: negating a whole target costs more than the restriction saves.
             let shared: Vec<&Schema> = pairs()
                 .filter(|(branch, counterpart)| {
-                    branch == counterpart && !algebra::contains_reference(branch)
+                    branch == counterpart && !branch.contains_reference()
                 })
                 .map(|(branch, _)| branch)
                 .collect();
@@ -357,7 +357,7 @@ fn restrictions_where_differing(
                     all_of_branches
                         .as_slice()
                         .iter()
-                        .filter(|all_of_branch| !algebra::contains_reference(all_of_branch))
+                        .filter(|all_of_branch| !all_of_branch.contains_reference())
                         .cloned()
                         .reduce(|left, right| algebra::intersect(left, right, ctx))
                         .unwrap_or_else(|| branch.clone())
@@ -878,7 +878,7 @@ impl CanonicalSchema {
         }
         // A key checked against a name schema holding a pointer decides nothing. The node with each
         // target in place of its pointer accepts the same values.
-        if algebra::contains_reference(node) {
+        if node.contains_reference() {
             let read = algebra::computed_exactly(context, || {
                 containment::read_through_pointers(node, context)
             });
@@ -930,7 +930,7 @@ impl CanonicalSchema {
     /// it.
     /// The common case, and decided by a scan of the node rather than a walk of the map.
     fn reads_no_document(&self) -> bool {
-        !algebra::contains_reference(&self.inner)
+        !self.inner.contains_reference()
     }
 
     /// Whether two equal nodes read the same part of their documents, which is all either can

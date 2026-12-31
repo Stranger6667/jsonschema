@@ -19,9 +19,9 @@ use crate::{
             AscendingMembership, AtLeastTwo, BoundCardinality, BoundInteger, BoundNumber,
             BoundRational, CanonicalJson, ContainsConstraint, Discrete, Distinctness, Divisors,
             EncodedContent, ExcludedDivisors, IntegerBounds, IntegerLeaf, IntegerLeaves,
-            LengthBounds, NonEmpty, NumberForm, NumberLeaf, NumberLeaves, ObjectLeaf, ObjectLeaves,
-            ObjectViolation, PropertyMap, Round, Schema, SchemaKind, Side, StringFormat,
-            StringLeaf, StringLeaves, UncheckableKeyword, Verdict,
+            LengthBounds, Nodes, NonEmpty, NumberForm, NumberLeaf, NumberLeaves, ObjectLeaf,
+            ObjectLeaves, ObjectViolation, PropertyMap, Round, Schema, SchemaKind, Side,
+            StringFormat, StringLeaf, StringLeaves, UncheckableKeyword, Verdict,
         },
         negate, parse, DefinitionMap,
     },
@@ -805,7 +805,7 @@ pub(crate) fn one_of(
     pending: &mut Vec<Vec<Schema>>,
     ctx: &CanonicalizationContext,
 ) -> Option<Schema> {
-    if !branches.iter().any(contains_reference) {
+    if !branches.iter().any(Schema::contains_reference) {
         return concrete_one_of(branches, definitions, ctx);
     }
     // A branch accepting nothing can never be the single match.
@@ -4809,7 +4809,7 @@ fn restrict_array_member(
             || leaf
                 .contains
                 .iter()
-                .any(|requirement| contains_reference(&requirement.schema)),
+                .any(|requirement| requirement.schema.contains_reference()),
         "outside Draft 4 only `contains` holding a reference or a custom format remain on a finite member checked exactly"
     );
     let mut restricted = Vec::with_capacity(elements.len());
@@ -5571,7 +5571,7 @@ fn accepts_one_value(
     if accepted != *node {
         // An intersection that kept a pointer beside the value differs from the value in form
         // alone, which rejects nothing: whether the target accepts the value is still open.
-        if contains_reference(&accepted) {
+        if accepted.contains_reference() {
             return accepts_keyword_by_keyword(
                 schema,
                 value,
@@ -5758,11 +5758,33 @@ fn unreadable_reference(
     ctx: &CanonicalizationContext,
     walk: &mut ReferenceWalk,
 ) -> bool {
+    if !schema.contains_reference() {
+        return false;
+    }
+    if !schema.recurs() && !matches!(schema.kind(), SchemaKind::Reference(_)) {
+        return names_unreadable_target(schema, ctx, walk);
+    }
+    if let Some(known) = ctx.holds_unreadable(schema) {
+        return known;
+    }
+    let skipped_before = std::mem::replace(&mut walk.skipped, false);
+    let unreadable = names_unreadable_target(schema, ctx, walk);
+    // A path to an unreadable target holds wherever the walk started; "readable" holds only
+    // where the walk below skipped nothing.
+    if unreadable || !walk.skipped {
+        ctx.remember_unreadable(schema, unreadable);
+    }
+    walk.skipped |= skipped_before;
+    unreadable
+}
+
+fn names_unreadable_target(
+    schema: &Schema,
+    ctx: &CanonicalizationContext,
+    walk: &mut ReferenceWalk,
+) -> bool {
     match schema.kind() {
         SchemaKind::Reference(uri) => {
-            if let Some(known) = ctx.unreadable_target(uri) {
-                return known;
-            }
             if walk.opened.contains(uri) {
                 walk.skipped = true;
                 return false;
@@ -5771,15 +5793,7 @@ fn unreadable_reference(
                 return true;
             };
             walk.opened.insert(Arc::clone(uri));
-            let skipped_before = std::mem::replace(&mut walk.skipped, false);
-            let unreadable = unreadable_reference(target, ctx, walk);
-            // A path to an unreadable target holds wherever the walk started; "readable" holds only
-            // where the walk below skipped nothing.
-            if unreadable || !walk.skipped {
-                ctx.remember_unreadable_target(uri, unreadable);
-            }
-            walk.skipped |= skipped_before;
-            unreadable
+            unreadable_reference(target, ctx, walk)
         }
         SchemaKind::Not(inner) | SchemaKind::TypedGroup { body: inner, .. } => {
             unreadable_reference(inner, ctx, walk)
@@ -5825,89 +5839,6 @@ fn unreadable_reference(
     }
 }
 
-pub(crate) fn contains_reference(schema: &Schema) -> bool {
-    match schema.kind() {
-        SchemaKind::Reference(_) => true,
-        SchemaKind::Not(inner) | SchemaKind::TypedGroup { body: inner, .. } => {
-            contains_reference(inner)
-        }
-        SchemaKind::AllOf(branches) | SchemaKind::AnyOf(branches) => {
-            for branch in branches.as_slice() {
-                if contains_reference(branch) {
-                    return true;
-                }
-            }
-            false
-        }
-        SchemaKind::OneOf(branches) => {
-            for branch in branches {
-                if contains_reference(branch) {
-                    return true;
-                }
-            }
-            false
-        }
-        SchemaKind::Array(leaf) => {
-            let leaf = leaf.get();
-            for schema in &leaf.prefix {
-                if contains_reference(schema) {
-                    return true;
-                }
-            }
-            if let Some(schema) = &leaf.items {
-                if contains_reference(schema) {
-                    return true;
-                }
-            }
-            for requirement in &leaf.contains {
-                if contains_reference(&requirement.schema) {
-                    return true;
-                }
-            }
-            false
-        }
-        SchemaKind::Object(leaf) => {
-            let leaf = leaf.get();
-            if let Some(schema) = &leaf.property_names {
-                if contains_reference(schema) {
-                    return true;
-                }
-            }
-            for schema in leaf.properties.values() {
-                if contains_reference(schema) {
-                    return true;
-                }
-            }
-            for schema in leaf.pattern_properties.values() {
-                if contains_reference(schema) {
-                    return true;
-                }
-            }
-            if let Some(schema) = &leaf.additional {
-                if contains_reference(schema) {
-                    return true;
-                }
-            }
-            leaf.violations.iter().any(|violation| match violation {
-                ObjectViolation::NameFails(schema)
-                | ObjectViolation::PatternValueFails { schema, .. } => contains_reference(schema),
-                ObjectViolation::UndeclaredValueFails { additional, .. } => {
-                    contains_reference(additional)
-                }
-            })
-        }
-        SchemaKind::MultiType(_)
-        | SchemaKind::String(_)
-        | SchemaKind::Integer(_)
-        | SchemaKind::Number(_)
-        | SchemaKind::Const(_)
-        | SchemaKind::Enum(_)
-        | SchemaKind::True
-        | SchemaKind::False
-        | SchemaKind::Raw(_) => false,
-    }
-}
-
 /// Every format, media type, or encoding `schema` requires or excludes that this draft cannot
 /// check.
 ///
@@ -5918,9 +5849,55 @@ pub(crate) fn uncheckable_string_keywords(
 ) -> Arc<BTreeSet<Arc<str>>> {
     ctx.uncheckable_keywords(schema, || {
         let mut found = BTreeSet::new();
-        collect_uncheckable_string_keywords(schema, ctx, &mut AHashSet::new(), &mut found);
+        let mut nodes = Nodes::of(schema);
+        while let Some(node) = nodes.next() {
+            // The arms left out hold no string keyword of their own.
+            if let SchemaKind::Reference(uri) = node.kind() {
+                if let Some(target) = ctx.definition(uri) {
+                    nodes.follow(target);
+                }
+            } else if let SchemaKind::String(leaf) = node.kind() {
+                collect_uncheckable_keywords(leaf.get(), ctx, &mut found);
+            }
+        }
         found
     })
+}
+
+fn collect_uncheckable_keywords(
+    leaf: &StringLeaf,
+    ctx: &CanonicalizationContext,
+    found: &mut BTreeSet<Arc<str>>,
+) {
+    found.extend(
+        leaf.formats
+            .iter()
+            .chain(leaf.excluded_formats.iter())
+            .filter(|format| format.is_valid("").is_none() && !ctx.ignores_format(format))
+            .map(|format| Arc::from(format.as_str())),
+    );
+    found.extend(
+        leaf.content_media_types
+            .iter()
+            .filter(|media_type| !is_known_content_media_type(media_type))
+            .cloned(),
+    );
+    found.extend(
+        leaf.content_encodings
+            .iter()
+            .filter(|encoding| !is_known_content_encoding(encoding))
+            .cloned(),
+    );
+    // Under a name of its own: a checker for either keyword alone reads another string.
+    found.extend(
+        leaf.encoded_contents
+            .iter()
+            .filter(|content| {
+                !is_known_content_media_type(&content.media_type)
+                    || !is_known_content_encoding(&content.encoding)
+            })
+            .map(|content| Arc::from(format!("{}\0{}", content.media_type, content.encoding))),
+    );
 }
 
 /// Whether `schema` requires or excludes any keyword this draft cannot check.
@@ -6044,120 +6021,6 @@ fn reaches_uncheckable_keyword<'a>(
         | SchemaKind::True
         | SchemaKind::False
         | SchemaKind::Raw(_) => false,
-    }
-}
-
-/// `walked` holds the targets already scanned, so a name reached twice is scanned once.
-fn collect_uncheckable_string_keywords(
-    schema: &Schema,
-    ctx: &CanonicalizationContext,
-    walked: &mut AHashSet<Arc<str>>,
-    found: &mut BTreeSet<Arc<str>>,
-) {
-    let walk = |schema: &Schema, walked: &mut AHashSet<Arc<str>>, found: &mut BTreeSet<_>| {
-        collect_uncheckable_string_keywords(schema, ctx, walked, found);
-    };
-    match schema.kind() {
-        SchemaKind::Reference(uri) => {
-            if walked.contains(uri) {
-                return;
-            }
-            let Some(target) = ctx.definition(uri) else {
-                return;
-            };
-            walked.insert(Arc::clone(uri));
-            walk(target, walked, found);
-        }
-        SchemaKind::String(leaf) => {
-            let leaf = leaf.get();
-            found.extend(
-                leaf.formats
-                    .iter()
-                    .chain(leaf.excluded_formats.iter())
-                    .filter(|format| format.is_valid("").is_none() && !ctx.ignores_format(format))
-                    .map(|format| Arc::from(format.as_str())),
-            );
-            found.extend(
-                leaf.content_media_types
-                    .iter()
-                    .filter(|media_type| !is_known_content_media_type(media_type))
-                    .cloned(),
-            );
-            found.extend(
-                leaf.content_encodings
-                    .iter()
-                    .filter(|encoding| !is_known_content_encoding(encoding))
-                    .cloned(),
-            );
-            // Under a name of its own: a checker for either keyword alone reads another string.
-            found.extend(
-                leaf.encoded_contents
-                    .iter()
-                    .filter(|content| {
-                        !is_known_content_media_type(&content.media_type)
-                            || !is_known_content_encoding(&content.encoding)
-                    })
-                    .map(|content| {
-                        Arc::from(format!("{}\0{}", content.media_type, content.encoding))
-                    }),
-            );
-        }
-        SchemaKind::AllOf(branches) | SchemaKind::AnyOf(branches) => {
-            for branch in branches.as_slice() {
-                walk(branch, walked, found);
-            }
-        }
-        SchemaKind::OneOf(branches) => {
-            for branch in branches {
-                walk(branch, walked, found);
-            }
-        }
-        SchemaKind::Not(inner) => walk(inner, walked, found),
-        SchemaKind::Object(leaf) => {
-            let leaf = leaf.get();
-            for schema in leaf
-                .property_names
-                .iter()
-                .chain(leaf.properties.values())
-                .chain(leaf.pattern_properties.values())
-                .chain(leaf.additional.iter())
-            {
-                walk(schema, walked, found);
-            }
-            for violation in &leaf.violations {
-                match violation {
-                    ObjectViolation::NameFails(schema)
-                    | ObjectViolation::PatternValueFails { schema, .. } => {
-                        walk(schema, walked, found);
-                    }
-                    ObjectViolation::UndeclaredValueFails { additional, .. } => {
-                        walk(additional, walked, found);
-                    }
-                }
-            }
-        }
-        SchemaKind::Array(leaf) => {
-            let leaf = leaf.get();
-            for schema in leaf
-                .prefix
-                .iter()
-                .chain(leaf.items.iter())
-                .chain(leaf.contains.iter().map(|requirement| &requirement.schema))
-            {
-                walk(schema, walked, found);
-            }
-        }
-
-        // A typed group's body is a value set, which has no format or content check.
-        SchemaKind::TypedGroup { .. }
-        | SchemaKind::MultiType(_)
-        | SchemaKind::Integer(_)
-        | SchemaKind::Number(_)
-        | SchemaKind::Const(_)
-        | SchemaKind::Enum(_)
-        | SchemaKind::True
-        | SchemaKind::False
-        | SchemaKind::Raw(_) => {}
     }
 }
 
