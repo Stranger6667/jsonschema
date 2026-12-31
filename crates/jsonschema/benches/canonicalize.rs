@@ -62,6 +62,45 @@ mod bench {
         })
     }
 
+    // Each definition extends the two after it, and closed ones extend the first, so `unevaluated`
+    // depends on what all of them evaluate.
+    fn closed_over_shared_definitions(
+        unevaluated: &str,
+        evaluated: impl Fn(usize) -> (&'static str, Value),
+    ) -> Value {
+        const SHARED: usize = 14;
+        const CLOSED: usize = 8;
+        let mut defs = Map::new();
+        for i in 0..SHARED {
+            let (keyword, value) = evaluated(i);
+            let extended: Vec<Value> = (i + 1..SHARED)
+                .take(2)
+                .map(|next| json!({"$ref": format!("#/$defs/shared{next}")}))
+                .collect();
+            let mut shared = json!({keyword: value});
+            if !extended.is_empty() {
+                shared["allOf"] = json!(extended);
+            }
+            defs.insert(format!("shared{i}"), shared);
+        }
+        let mut properties = Map::new();
+        for i in 0..CLOSED {
+            defs.insert(
+                format!("closed{i}"),
+                json!({
+                    "allOf": [{"$ref": "#/$defs/shared0"}],
+                    "properties": {format!("own{i}"): {"type": "string"}},
+                    unevaluated: false,
+                }),
+            );
+            properties.insert(
+                format!("p{i}"),
+                json!({"$ref": format!("#/$defs/closed{i}")}),
+            );
+        }
+        json!({"$defs": defs, "type": "object", "properties": properties})
+    }
+
     // The fixture is a Swagger document, not a schema; rooted at three API objects, canonicalize
     // reads its `definitions` instead of returning `true`.
     fn kubernetes_api_schema() -> Value {
@@ -232,6 +271,21 @@ mod bench {
             ]}))
             .collect::<Vec<_>>()});
 
+        let unevaluated_properties_over_shared_definitions =
+            closed_over_shared_definitions("unevaluatedProperties", |i| {
+                let properties: Map<String, Value> = (0..8_usize)
+                    .map(|j| (format!("s{i}_{j}"), json!({"type": "integer"})))
+                    .collect();
+                ("properties", json!(properties))
+            });
+        let unevaluated_items_over_shared_definitions =
+            closed_over_shared_definitions("unevaluatedItems", |i| {
+                (
+                    "prefixItems",
+                    json!(vec![json!({"type": "integer"}); i + 1]),
+                )
+            });
+
         let wide_15_40 = wide(15, 40);
         let wide_8_200 = wide(8, 200);
 
@@ -259,6 +313,14 @@ mod bench {
             ("overlapping_open_objects", &overlapping_open_objects),
             ("dependency_chain", &dependency_chain),
             ("all_of_two_way_unions", &all_of_two_way_unions),
+            (
+                "unevaluated_properties_over_shared_definitions",
+                &unevaluated_properties_over_shared_definitions,
+            ),
+            (
+                "unevaluated_items_over_shared_definitions",
+                &unevaluated_items_over_shared_definitions,
+            ),
             ("wide_15_40", &wide_15_40),
             ("wide_8_200", &wide_8_200),
             ("wide_numeric_grid", &wide_numeric_grid),
