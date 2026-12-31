@@ -99,6 +99,7 @@
 
 - `CanonicalSchema#satisfiability` answering `:example_not_found` instead of `:no` for a `$ref` to a recursive definition beside a `type` that the definition does not accept.
 - Stack overflow in `CanonicalSchema#intersect`, `#union`, `#subtract` and `#negate` for some recursive schemas.
+- Stack overflow in `JSONSchema.canonicalize` for `unevaluatedProperties` or `unevaluatedItems` beside a long chain of `$ref`s.
 - `JSONSchema.canonicalize` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
 - Two branches per property instead of one in `JSONSchema.canonicalize` output for a `not` over an object with 60 or more required `$ref` properties.
 - `JSONSchema::Canonical.find_always_valid` listing `additionalItems` in Draft 2020-12, which ignores it.
@@ -112,6 +113,7 @@
 - For `$recursiveRef`, `$recursiveAnchor`, `$dynamicRef` and `$dynamicAnchor` in drafts that ignore them.
 - For a `$ref` and a `$dynamicRef` that name one `$dynamicAnchor` but lead to different schemas.
 - For `unevaluatedProperties` and `unevaluatedItems` with a schema without keywords, such as `{}`, beside `dependencies`, `$dynamicRef` or `$recursiveRef`.
+- For `unevaluatedProperties` and `unevaluatedItems` beside many `$ref`s that lead to the same definition.
 
 #### `JSONSchema::Canonical.find_unsatisfiable`
 
