@@ -1,9 +1,10 @@
 use crate::codegen::emit::ValueEmitter;
+use jsonschema_graph::keyword_value;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use serde_json::{Map, Value};
 
-use super::super::{errors::invalid_schema_type_expression, CompileContext, CompiledExpr};
+use super::super::{errors::invalid_keyword_value_expression, CompileContext, CompiledExpr};
 
 // Helper fns mirror the runtime validator's default content maps.
 fn builtin_encoding_fns(name: &str) -> Option<(TokenStream, TokenStream)> {
@@ -79,8 +80,9 @@ pub(crate) fn compile<E: ValueEmitter>(
     let err_instance = E::err_instance(format_ident!("instance"));
     let media_type = match schema.get("contentMediaType") {
         Some(media_value) => {
-            let Some(media_name) = media_value.as_str() else {
-                return Some(invalid_schema_type_expression(media_value, &["string"]));
+            let media_name = match keyword_value::string(media_value) {
+                Ok(media_name) => media_name,
+                Err(error) => return Some(invalid_keyword_value_expression(error)),
             };
             resolve_media_type(ctx, media_name).map(|media_check| (media_name, media_check))
         }
@@ -91,8 +93,9 @@ pub(crate) fn compile<E: ValueEmitter>(
     if let Some((media_name, media_check)) = media_type {
         let media_path = ctx.schema_path_for_keyword("contentMediaType");
         if let Some(encoding_value) = schema.get("contentEncoding") {
-            let Some(encoding_name) = encoding_value.as_str() else {
-                return Some(invalid_schema_type_expression(encoding_value, &["string"]));
+            let encoding_name = match keyword_value::string(encoding_value) {
+                Ok(encoding_name) => encoding_name,
+                Err(error) => return Some(invalid_keyword_value_expression(error)),
             };
             let (_, convert) = resolve_encoding(ctx, encoding_name)?;
             let encoding_path = ctx.schema_path_for_keyword("contentEncoding");
@@ -138,8 +141,9 @@ pub(crate) fn compile<E: ValueEmitter>(
             ))
         }
     } else if let Some(encoding_value) = schema.get("contentEncoding") {
-        let Some(encoding_name) = encoding_value.as_str() else {
-            return Some(invalid_schema_type_expression(encoding_value, &["string"]));
+        let encoding_name = match keyword_value::string(encoding_value) {
+            Ok(encoding_name) => encoding_name,
+            Err(error) => return Some(invalid_keyword_value_expression(error)),
         };
         let (check, _) = resolve_encoding(ctx, encoding_name)?;
         let encoding_path = ctx.schema_path_for_keyword("contentEncoding");

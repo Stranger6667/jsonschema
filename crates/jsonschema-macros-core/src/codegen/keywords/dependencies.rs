@@ -3,10 +3,11 @@ use std::collections::HashSet;
 
 use super::super::{
     compile_schema,
-    errors::{invalid_schema_expression, invalid_schema_type_expression},
+    errors::{invalid_keyword_value_expression, invalid_schema_expression},
     expr::ErrorsBlock,
     CompileContext, CompiledExpr,
 };
+use jsonschema_graph::keyword_value;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use serde_json::Value;
@@ -17,8 +18,9 @@ pub(crate) fn compile<E: ValueEmitter>(
     value: &Value,
 ) -> Option<CompiledExpr> {
     let err_instance = E::err_instance(format_ident!("instance"));
-    let Value::Object(dependencies) = value else {
-        return Some(invalid_schema_type_expression(value, &["object"]));
+    let dependencies = match keyword_value::object(value) {
+        Ok(dependencies) => dependencies,
+        Err(error) => return Some(invalid_keyword_value_expression(error)),
     };
     if dependencies.is_empty() {
         return None;
@@ -27,16 +29,13 @@ pub(crate) fn compile<E: ValueEmitter>(
     let checks: Vec<CompiledExpr> = dependencies
         .iter()
         .map(|(prop, dependency)| match dependency {
-            Value::Array(required_props) => {
-                let mut props = Vec::with_capacity(required_props.len());
-                for required_prop in required_props {
-                    let Some(prop_name) = required_prop.as_str() else {
-                        return invalid_schema_type_expression(required_prop, &["string"]);
-                    };
-                    if !props.contains(&prop_name) {
-                        props.push(prop_name);
-                    }
-                }
+            Value::Array(_) => {
+                let mut props = match keyword_value::property_names(dependency) {
+                    Ok(props) => props,
+                    Err(error) => return invalid_keyword_value_expression(error),
+                };
+                let mut seen = HashSet::with_capacity(props.len());
+                props.retain(|name| seen.insert(*name));
                 if props.is_empty() {
                     CompiledExpr::always_true()
                 } else {
@@ -96,8 +95,9 @@ pub(crate) fn compile_dependent_required<E: ValueEmitter>(
     value: &Value,
 ) -> Option<CompiledExpr> {
     let err_instance = E::err_instance(format_ident!("instance"));
-    let Value::Object(dependencies) = value else {
-        return Some(invalid_schema_type_expression(value, &["object"]));
+    let dependencies = match keyword_value::object(value) {
+        Ok(dependencies) => dependencies,
+        Err(error) => return Some(invalid_keyword_value_expression(error)),
     };
     if dependencies.is_empty() {
         return None;
@@ -106,21 +106,13 @@ pub(crate) fn compile_dependent_required<E: ValueEmitter>(
     let checks: Vec<CompiledExpr> = dependencies
         .iter()
         .map(|(prop, required)| {
-            let Value::Array(required_array) = required else {
-                return invalid_schema_type_expression(required, &["array"]);
+            let required_props = match keyword_value::property_names(required) {
+                Ok(names) => names,
+                Err(error) => return invalid_keyword_value_expression(error),
             };
-            let mut seen = HashSet::with_capacity(required_array.len());
-            let mut required_props: Vec<&str> = Vec::with_capacity(required_array.len());
-            for required_prop in required_array {
-                let Some(required_name) = required_prop.as_str() else {
-                    return invalid_schema_type_expression(required_prop, &["string"]);
-                };
-                if !seen.insert(required_name) {
-                    return invalid_schema_expression(&format!(
-                        "{required} has non-unique elements"
-                    ));
-                }
-                required_props.push(required_name);
+            let mut seen = HashSet::with_capacity(required_props.len());
+            if !required_props.iter().all(|name| seen.insert(*name)) {
+                return invalid_schema_expression(&format!("{required} has non-unique elements"));
             }
             if required_props.is_empty() {
                 return CompiledExpr::always_true();
@@ -161,8 +153,9 @@ pub(crate) fn compile_dependent_schemas<E: ValueEmitter>(
     ctx: &mut CompileContext<'_, E>,
     value: &Value,
 ) -> Option<CompiledExpr> {
-    let Value::Object(dependencies) = value else {
-        return Some(invalid_schema_type_expression(value, &["object"]));
+    let dependencies = match keyword_value::object(value) {
+        Ok(dependencies) => dependencies,
+        Err(error) => return Some(invalid_keyword_value_expression(error)),
     };
     if dependencies.is_empty() {
         return None;

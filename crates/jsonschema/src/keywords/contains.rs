@@ -12,7 +12,7 @@ use referencing::{Uri, Vocabulary};
 use serde_json::{Map, Value};
 use std::sync::Arc;
 
-use super::helpers::map_get_u64;
+use super::helpers::size_beside;
 
 /// How many items `contains` had to match.
 #[derive(Clone, Copy)]
@@ -560,8 +560,8 @@ fn compile_contains<'a, F: Json>(
     if !ctx.has_vocabulary(&Vocabulary::Validation) {
         return ContainsValidator::compile(ctx, schema).map(CompiledKeyword::Check);
     }
-    let min_contains = map_get_u64(parent, ctx, "minContains").transpose()?;
-    let max_contains = map_get_u64(parent, ctx, "maxContains").transpose()?;
+    let min_contains = size_beside(parent, ctx, "minContains")?;
+    let max_contains = size_beside(parent, ctx, "maxContains")?;
 
     match (min_contains, max_contains) {
         (Some(min), Some(max)) => MinMaxContainsValidator::compile(ctx, schema, min, max),

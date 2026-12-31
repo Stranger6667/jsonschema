@@ -1,21 +1,21 @@
-use crate::{evaluation::InstancePosition, LazyInstance};
+use crate::evaluation::InstancePosition;
 use ahash::AHashMap;
-use std::{borrow::Cow, sync::OnceLock};
+use std::sync::OnceLock;
 
 use crate::{
     compiler,
     error::ValidationError,
     evaluation::ChildList,
     node::SchemaNode,
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{LazyLocation, RefTracker},
     properties::{KeyHead, NameBuckets, NameLengths, PropertyName, HASHMAP_THRESHOLD},
-    types::JsonType,
     validator::{EvaluationResult, Validate, ValidationContext},
     Json, Node, Object, SerdeJson,
 };
+use jsonschema_graph::keyword_value;
 use serde_json::{Map, Value};
 
-use super::{CompilationResult, CompiledKeyword, KeywordResult};
+use super::{helpers::invalid_value, CompilationResult, CompiledKeyword, KeywordResult};
 
 pub(crate) struct AllOfValidator<F: Json> {
     schemas: Vec<SchemaNode<F>>,
@@ -318,22 +318,12 @@ pub(crate) fn compile<'a, F: Json>(
     _: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> KeywordResult<'a, F> {
-    if let Value::Array(items) = schema {
-        if items.len() == 1 {
-            let value = items.iter().next().expect("Vec is not empty");
-            SingleValueAllOfValidator::compile(ctx, value).map(CompiledKeyword::Check)
-        } else {
-            AllOfValidator::compile(ctx, items).map(CompiledKeyword::Check)
-        }
+    let items = keyword_value::array("allOf", schema)
+        .map_err(|error| invalid_value(ctx, "allOf", error))?;
+    if let [item] = items.as_slice() {
+        SingleValueAllOfValidator::compile(ctx, item).map(CompiledKeyword::Check)
     } else {
-        let location = ctx.location().join("allOf");
-        Err(ValidationError::single_type_error(
-            location.clone(),
-            location,
-            Location::new(),
-            LazyInstance::Ready(Cow::Borrowed(schema)),
-            JsonType::Array,
-        ))
+        AllOfValidator::compile(ctx, items).map(CompiledKeyword::Check)
     }
 }
 

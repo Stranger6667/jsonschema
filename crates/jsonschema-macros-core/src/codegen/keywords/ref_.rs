@@ -11,6 +11,7 @@ use super::super::{
     CompileContext, CompiledExpr,
 };
 use crate::{codegen::emit::ValueEmitter, context::RefResultsKey};
+use jsonschema_graph::keyword_value;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use referencing::uri::pointer_reference;
@@ -270,8 +271,9 @@ fn compile_at<E: ValueEmitter>(
     value: &Value,
     keyword: &'static str,
 ) -> CompiledExpr {
-    let Some(reference) = value.as_str() else {
-        return super::super::errors::invalid_schema_expected_string_keyword_expression("$ref");
+    let reference = match keyword_value::string(value) {
+        Ok(reference) => reference,
+        Err(error) => return super::super::errors::invalid_keyword_value_expression(error),
     };
 
     let resolved = match resolve_ref(ctx, reference) {
@@ -430,10 +432,9 @@ pub(crate) fn compile_dynamic<E: ValueEmitter>(
     ctx: &mut CompileContext<'_, E>,
     value: &Value,
 ) -> CompiledExpr {
-    let Some(reference) = value.as_str() else {
-        return super::super::errors::invalid_schema_expected_string_keyword_expression(
-            "$dynamicRef",
-        );
+    let reference = match keyword_value::string(value) {
+        Ok(reference) => reference,
+        Err(error) => return super::super::errors::invalid_keyword_value_expression(error),
     };
 
     let fallback = compile_at(ctx, value, "$dynamicRef");

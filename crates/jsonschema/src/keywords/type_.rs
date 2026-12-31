@@ -3,14 +3,16 @@ use crate::{
     compiler,
     error::ValidationError,
     evaluation::ErrorDescription,
-    keywords::{BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult},
-    paths::Location,
+    keywords::{
+        helpers::invalid_value, BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult,
+    },
     types::{JsonType, JsonTypeSet},
     validator::{evaluate_assertion, EvaluationResult, Validate, ValidationContext},
-    Json, LazyInstance, Node,
+    Json, Node,
 };
-use serde_json::{json, Map, Value};
-use std::{borrow::Cow, marker::PhantomData, str::FromStr, sync::Arc};
+use jsonschema_graph::keyword_value;
+use serde_json::{Map, Value};
+use std::marker::PhantomData;
 
 use crate::paths::{KeywordLocation, LazyLocation, RefTracker};
 
@@ -21,39 +23,10 @@ pub(crate) struct MultipleTypesValidator {
 
 impl MultipleTypesValidator {
     #[inline]
-    pub(crate) fn compile<F: Json>(
-        items: &[Value],
+    pub(crate) fn compile<'a, F: Json>(
+        types: JsonTypeSet,
         location: KeywordLocation,
-    ) -> CompilationResult<'_, F> {
-        let mut types = JsonTypeSet::empty();
-        for item in items {
-            match item {
-                Value::String(string) => {
-                    if let Ok(ty) = JsonType::from_str(string.as_str()) {
-                        types = types.insert(ty);
-                    } else {
-                        return Err(ValidationError::enumeration(
-                            location.clone(),
-                            location.clone(),
-                            Location::new(),
-                            LazyInstance::Ready(Cow::Borrowed(item)),
-                            &Arc::new(json!([
-                                "array", "boolean", "integer", "null", "number", "object", "string"
-                            ])),
-                        ));
-                    }
-                }
-                _ => {
-                    return Err(ValidationError::single_type_error(
-                        location.clone(),
-                        location.clone(),
-                        Location::new(),
-                        LazyInstance::Ready(Cow::Borrowed(item)),
-                        JsonType::String,
-                    ))
-                }
-            }
-        }
+    ) -> CompilationResult<'a, F> {
         Ok(Box::new(MultipleTypesValidator { types, location }))
     }
 }
@@ -355,61 +328,43 @@ pub(crate) fn compile<'a, F: Json>(
     schema: &'a Value,
 ) -> KeywordResult<'a, F> {
     let location = ctx.keyword_location(BuiltinKeyword::Type);
-    match schema {
-        Value::String(item) => {
-            compile_single_type(item.as_str(), location, schema).map(CompiledKeyword::Check)
-        }
-        Value::Array(items) => {
-            if items.len() == 1 {
-                let item = &items[0];
-                if let Value::String(ty) = item {
-                    compile_single_type(ty.as_str(), location, item).map(CompiledKeyword::Check)
-                } else {
-                    Err(ValidationError::single_type_error(
-                        location.clone(),
-                        location.clone(),
-                        Location::new(),
-                        LazyInstance::Ready(Cow::Borrowed(item)),
-                        JsonType::String,
-                    ))
-                }
-            } else {
-                MultipleTypesValidator::compile(items, location).map(CompiledKeyword::Check)
-            }
-        }
-        _ => {
-            let location = ctx.location().join("type");
-            Err(ValidationError::multiple_type_error(
-                location.clone(),
-                location,
-                Location::new(),
-                LazyInstance::Ready(Cow::Borrowed(schema)),
-                JsonTypeSet::from(JsonType::String).insert(JsonType::Array),
-            ))
-        }
+    match declared_types(ctx, schema)? {
+        DeclaredTypes::One(ty) => compile_single_type(ty, location),
+        DeclaredTypes::Listed(types) => MultipleTypesValidator::compile(types, location),
     }
+    .map(CompiledKeyword::Check)
+}
+
+/// The value of `type`.
+pub(crate) enum DeclaredTypes {
+    One(JsonType),
+    Listed(JsonTypeSet),
+}
+
+pub(crate) fn declared_types<'a, F: Json>(
+    ctx: &compiler::Context<F>,
+    schema: &'a Value,
+) -> Result<DeclaredTypes, ValidationError<'a>> {
+    let is_listed = schema.as_array().is_some_and(|names| names.len() != 1);
+    let types = keyword_value::types(schema).map_err(|error| invalid_value(ctx, "type", error))?;
+    Ok(match types.iter().next() {
+        Some(ty) if !is_listed => DeclaredTypes::One(ty),
+        _ => DeclaredTypes::Listed(types),
+    })
 }
 
 fn compile_single_type<'a, F: Json>(
-    item: &str,
+    ty: JsonType,
     location: KeywordLocation,
-    instance: &'a Value,
 ) -> CompilationResult<'a, F> {
-    match JsonType::from_str(item) {
-        Ok(JsonType::Array) => ArrayTypeValidator::compile(location),
-        Ok(JsonType::Boolean) => BooleanTypeValidator::compile(location),
-        Ok(JsonType::Integer) => IntegerTypeValidator::compile(location),
-        Ok(JsonType::Null) => NullTypeValidator::compile(location),
-        Ok(JsonType::Number) => NumberTypeValidator::compile(location),
-        Ok(JsonType::Object) => ObjectTypeValidator::compile(location),
-        Ok(JsonType::String) => StringTypeValidator::compile(location),
-        Err(()) => Err(ValidationError::compile_error(
-            location.clone(),
-            location.clone(),
-            Location::new(),
-            LazyInstance::Ready(Cow::Borrowed(instance)),
-            "Unexpected type",
-        )),
+    match ty {
+        JsonType::Array => ArrayTypeValidator::compile(location),
+        JsonType::Boolean => BooleanTypeValidator::compile(location),
+        JsonType::Integer => IntegerTypeValidator::compile(location),
+        JsonType::Null => NullTypeValidator::compile(location),
+        JsonType::Number => NumberTypeValidator::compile(location),
+        JsonType::Object => ObjectTypeValidator::compile(location),
+        JsonType::String => StringTypeValidator::compile(location),
     }
 }
 

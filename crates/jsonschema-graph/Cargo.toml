@@ -8,6 +8,10 @@ authors.workspace = true
 repository.workspace = true
 license.workspace = true
 
+[features]
+# Numbers keep their written form.
+arbitrary-precision = ["serde_json/arbitrary_precision"]
+
 [dependencies]
 ahash.workspace = true
 jsonschema-value = { version = "0.68.0", path = "../jsonschema-value", default-features = false }

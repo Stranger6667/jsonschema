@@ -1,17 +1,18 @@
-use crate::{evaluation::InstancePosition, LazyInstance};
-use std::borrow::Cow;
+use crate::evaluation::InstancePosition;
 
 use crate::{
     compiler::{self, CachedTarget, TargetIdentity, TargetNode},
-    keywords::{BoxedValidator, BuiltinKeyword, CompiledKeyword, KeywordResult, NoValidator},
+    keywords::{
+        helpers::invalid_value, BoxedValidator, BuiltinKeyword, CompiledKeyword, KeywordResult,
+        NoValidator,
+    },
     memo::Incoming,
     node::{PendingSchemaNode, ReferenceTarget, SchemaNode},
     paths::{KeywordLocation, LazyLocation, Location, RefTracker},
-    types::JsonType,
     validator::{EvaluationResult, Validate, ValidationContext},
     Json, ValidationError,
 };
-use jsonschema_graph::Keyword as EdgeKeyword;
+use jsonschema_graph::{keyword_value, Keyword as EdgeKeyword};
 use referencing::{unescape_segment, uri, Draft, Resolved, Uri};
 use serde_json::{Map, Value};
 use std::sync::Arc;
@@ -484,21 +485,6 @@ fn compile_recursive_validator<'a, F: Json>(
     .map(CompiledKeyword::Check)
 }
 
-fn invalid_reference<'a, F: Json>(
-    ctx: &compiler::Context<F>,
-    keyword: &str,
-    schema: &'a Value,
-) -> ValidationError<'a> {
-    let location = ctx.location().join(keyword);
-    ValidationError::single_type_error(
-        location.clone(),
-        location.clone(),
-        location,
-        LazyInstance::Ready(Cow::Borrowed(schema)),
-        JsonType::String,
-    )
-}
-
 #[inline]
 pub(crate) fn compile_impl<'a, F: Json>(
     ctx: &compiler::Context<F>,
@@ -506,11 +492,9 @@ pub(crate) fn compile_impl<'a, F: Json>(
     schema: &'a Value,
     keyword: &str,
 ) -> KeywordResult<'a, F> {
-    if let Some(reference) = schema.as_str() {
-        compile_reference_validator(ctx, parent, reference, keyword)
-    } else {
-        Err(invalid_reference(ctx, keyword, schema))
-    }
+    let reference =
+        keyword_value::string(schema).map_err(|error| invalid_value(ctx, keyword, error))?;
+    compile_reference_validator(ctx, parent, reference, keyword)
 }
 
 #[inline]
@@ -537,11 +521,9 @@ pub(crate) fn compile_recursive_ref<'a, F: Json>(
     parent: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> KeywordResult<'a, F> {
-    if let Some(reference) = schema.as_str() {
-        compile_recursive_validator(ctx, parent, reference)
-    } else {
-        Err(invalid_reference(ctx, "$recursiveRef", schema))
-    }
+    let reference = keyword_value::string(schema)
+        .map_err(|error| invalid_value(ctx, "$recursiveRef", error))?;
+    compile_recursive_validator(ctx, parent, reference)
 }
 
 #[cfg(test)]

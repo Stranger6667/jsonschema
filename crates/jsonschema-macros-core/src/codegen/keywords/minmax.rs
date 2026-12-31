@@ -1,7 +1,6 @@
-use super::super::errors::invalid_schema_type_expression;
 use proc_macro2::TokenStream;
 use quote::quote;
-use serde_json::Value;
+use serde_json::Number;
 
 #[derive(Clone, Copy)]
 pub(crate) enum ComparisonOp {
@@ -11,11 +10,7 @@ pub(crate) enum ComparisonOp {
     Gte,
 }
 
-pub(crate) fn generate_numeric_check(op: ComparisonOp, limit: &Value) -> TokenStream {
-    let Value::Number(number) = limit else {
-        return invalid_schema_type_expression(limit, &["number"]).into_token_stream();
-    };
-
+pub(crate) fn generate_numeric_check(op: ComparisonOp, number: &Number) -> TokenStream {
     #[cfg(feature = "arbitrary-precision")]
     if number.as_u64().is_none() && number.as_i64().is_none() {
         let op_tag: u8 = match op {

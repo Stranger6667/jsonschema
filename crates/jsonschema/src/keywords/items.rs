@@ -7,7 +7,6 @@ use crate::{
     keywords::{
         helpers::{unit, SchemaSite},
         BoxedValidator, BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult,
-        NoValidator,
     },
     node::SchemaNode,
     paths::{KeywordLocation, LazyLocation, Location, RefTracker},
@@ -15,6 +14,7 @@ use crate::{
     validator::{EvaluationResult, Validate, ValidationContext},
     Array, Draft, Json, Node, SerdeJson, ValidationError,
 };
+use jsonschema_graph::keyword_value;
 use referencing::Vocabulary;
 use serde_json::{Map, Value};
 use std::{marker::PhantomData, sync::Arc};
@@ -961,9 +961,8 @@ impl<F: Json> Validate<F> for ArrayShapeValidator<F> {
 }
 
 /// Parses a length keyword exactly as `MinItemsValidator`/`MaxItemsValidator` would accept it.
-#[allow(clippy::float_cmp)]
 fn accepts_item_count<F: Json>(ctx: &compiler::Context<F>, schema: &Value) -> Option<u64> {
-    crate::keywords::helpers::size_limit(ctx, schema)
+    keyword_value::size(ctx.draft(), schema).ok()
 }
 
 /// Whether `{type: "array", (minItems|maxItems)?, items: {schema}}` can be fused into a single
@@ -1057,38 +1056,29 @@ pub(crate) fn compile<'a, F: Json>(
     parent: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> KeywordResult<'a, F> {
-    match schema {
-        Value::Array(items) => ItemsArrayValidator::compile(ctx, items).map(CompiledKeyword::Check),
-        Value::Object(_) | Value::Bool(_) => {
-            // `prefixItems` arrived in 2020-12; an earlier draft reads it as an unknown keyword,
-            // leaving no prefix for schema-form `items` to skip.
-            if ctx.draft().is_known_keyword("prefixItems") {
-                if let Some(Value::Array(prefix_items)) = parent.get("prefixItems") {
-                    return ItemsObjectSkipPrefixValidator::compile(
-                        schema,
-                        prefix_items.len(),
-                        ctx,
-                    )
-                    .map(|validator| CompiledKeyword::with_subschema(schema, validator));
-                }
-            }
-            if let Some(item_type) = simple_item_type(ctx, schema) {
-                return match item_type {
-                    SimpleItemType::Number => ItemsTypeValidator::<NumberItems>::compile(ctx),
-                    SimpleItemType::String => ItemsTypeValidator::<StringItems>::compile(ctx),
-                    SimpleItemType::Boolean => ItemsTypeValidator::<BooleanItems>::compile(ctx),
-                    SimpleItemType::Integer => ItemsTypeValidator::<IntegerItems>::compile(ctx),
-                    SimpleItemType::IntegerDraft4 => {
-                        ItemsTypeValidator::<IntegerItemsDraft4>::compile(ctx)
-                    }
-                }
-                .map(CompiledKeyword::Check);
-            }
-            ItemsObjectValidator::compile(ctx, schema)
-                .map(|validator| CompiledKeyword::with_subschema(schema, validator))
-        }
-        _ => Ok(NoValidator::Ignored.into()),
+    if let Value::Array(items) = schema {
+        return ItemsArrayValidator::compile(ctx, items).map(CompiledKeyword::Check);
     }
+    // `prefixItems` arrived in 2020-12; an earlier draft reads it as an unknown keyword,
+    // leaving no prefix for schema-form `items` to skip.
+    if ctx.draft().is_known_keyword("prefixItems") {
+        if let Some(Value::Array(prefix_items)) = parent.get("prefixItems") {
+            return ItemsObjectSkipPrefixValidator::compile(schema, prefix_items.len(), ctx)
+                .map(|validator| CompiledKeyword::with_subschema(schema, validator));
+        }
+    }
+    if let Some(item_type) = simple_item_type(ctx, schema) {
+        return match item_type {
+            SimpleItemType::Number => ItemsTypeValidator::<NumberItems>::compile(ctx),
+            SimpleItemType::String => ItemsTypeValidator::<StringItems>::compile(ctx),
+            SimpleItemType::Boolean => ItemsTypeValidator::<BooleanItems>::compile(ctx),
+            SimpleItemType::Integer => ItemsTypeValidator::<IntegerItems>::compile(ctx),
+            SimpleItemType::IntegerDraft4 => ItemsTypeValidator::<IntegerItemsDraft4>::compile(ctx),
+        }
+        .map(CompiledKeyword::Check);
+    }
+    ItemsObjectValidator::compile(ctx, schema)
+        .map(|validator| CompiledKeyword::with_subschema(schema, validator))
 }
 
 #[cfg(test)]

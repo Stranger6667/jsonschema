@@ -1,17 +1,19 @@
 use crate::{
     compiler,
     error::ValidationError,
-    keywords::{BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult, NoValidator},
+    keywords::{
+        helpers::invalid_value, BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult,
+        NoValidator,
+    },
     numeric,
-    paths::{KeywordLocation, LazyLocation, Location, RefTracker},
-    types::JsonType,
+    paths::{KeywordLocation, LazyLocation, RefTracker},
     validator::{Validate, ValidationContext},
-    Json, LazyInstance, Node,
+    Json, Node,
 };
+use jsonschema_graph::keyword_value;
 #[cfg(feature = "arbitrary-precision")]
 use jsonschema_value::JsonNumber;
 use serde_json::{Map, Value};
-use std::borrow::Cow;
 
 #[cfg(not(feature = "arbitrary-precision"))]
 const MAX_SAFE_INTEGER: u64 = 1 << 53;
@@ -359,72 +361,59 @@ pub(crate) fn compile<'a, F: Json>(
     _: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> KeywordResult<'a, F> {
-    if let Value::Number(multiple_of) = schema {
-        let location = ctx.keyword_location(BuiltinKeyword::MultipleOf);
+    let multiple_of = keyword_value::number("multipleOf", schema)
+        .map_err(|error| invalid_value(ctx, "multipleOf", error))?;
+    let location = ctx.keyword_location(BuiltinKeyword::MultipleOf);
 
-        #[cfg(feature = "arbitrary-precision")]
-        {
-            if let Some(decimal) = numeric::bignum::past_digit_budget(multiple_of.as_str()) {
-                return Ok(CompiledKeyword::Check(Box::new(
-                    MultipleOfDecimalValidator {
-                        multiple_of: decimal,
-                        original_value: multiple_of.clone(),
-                        location,
-                    },
-                )));
-            }
-            // Try BigInt first for large integers
-            if let Some(bigint_multiple) = numeric::bignum::try_parse_bigint(multiple_of) {
-                return MultipleOfBigIntValidator::compile(bigint_multiple, multiple_of, location)
-                    .map(CompiledKeyword::Check);
-            }
-            // Then try BigFraction for exact decimal precision
-            if let Some(bigfrac_multiple) = numeric::bignum::try_parse_bigfraction(multiple_of) {
-                return MultipleOfBigFracValidator::compile(
-                    bigfrac_multiple,
-                    multiple_of,
+    #[cfg(feature = "arbitrary-precision")]
+    {
+        if let Some(decimal) = numeric::bignum::past_digit_budget(multiple_of.as_str()) {
+            return Ok(CompiledKeyword::Check(Box::new(
+                MultipleOfDecimalValidator {
+                    multiple_of: decimal,
+                    original_value: multiple_of.clone(),
                     location,
-                )
+                },
+            )));
+        }
+        // Try BigInt first for large integers
+        if let Some(bigint_multiple) = numeric::bignum::try_parse_bigint(multiple_of) {
+            return MultipleOfBigIntValidator::compile(bigint_multiple, multiple_of, location)
                 .map(CompiledKeyword::Check);
-            }
         }
+        // Then try BigFraction for exact decimal precision
+        if let Some(bigfrac_multiple) = numeric::bignum::try_parse_bigfraction(multiple_of) {
+            return MultipleOfBigFracValidator::compile(bigfrac_multiple, multiple_of, location)
+                .map(CompiledKeyword::Check);
+        }
+    }
 
-        // A number with no `f64` form that no exact validator took
-        let Some(f64_value) = multiple_of.as_f64() else {
-            return Ok(NoValidator::Ignored.into());
-        };
-        #[cfg(feature = "arbitrary-precision")]
+    // A number with no `f64` form that no exact validator took
+    let Some(f64_value) = multiple_of.as_f64() else {
+        return Ok(NoValidator::Ignored.into());
+    };
+    #[cfg(feature = "arbitrary-precision")]
+    {
+        // The exact validators take every fraction, so the divisor is a whole number.
+        MultipleOfIntegerValidator::compile(f64_value, multiple_of, location)
+            .map(CompiledKeyword::Check)
+    }
+    #[cfg(not(feature = "arbitrary-precision"))]
+    {
+        if let Some(multiple_of) = multiple_of
+            .as_u64()
+            .filter(|value| *value > MAX_SAFE_INTEGER)
         {
-            // The exact validators take every fraction, so the divisor is a whole number.
-            MultipleOfIntegerValidator::compile(f64_value, multiple_of, location)
-                .map(CompiledKeyword::Check)
+            Ok(CompiledKeyword::Check(Box::new(MultipleOfWholeValidator {
+                multiple_of,
+                reported: f64_value,
+                location,
+            })))
+        } else if f64_value.fract() == 0. {
+            MultipleOfIntegerValidator::compile(f64_value, location).map(CompiledKeyword::Check)
+        } else {
+            MultipleOfFloatValidator::compile(f64_value, location).map(CompiledKeyword::Check)
         }
-        #[cfg(not(feature = "arbitrary-precision"))]
-        {
-            if let Some(multiple_of) = multiple_of
-                .as_u64()
-                .filter(|value| *value > MAX_SAFE_INTEGER)
-            {
-                Ok(CompiledKeyword::Check(Box::new(MultipleOfWholeValidator {
-                    multiple_of,
-                    reported: f64_value,
-                    location,
-                })))
-            } else if f64_value.fract() == 0. {
-                MultipleOfIntegerValidator::compile(f64_value, location).map(CompiledKeyword::Check)
-            } else {
-                MultipleOfFloatValidator::compile(f64_value, location).map(CompiledKeyword::Check)
-            }
-        }
-    } else {
-        let location = ctx.location().join("multipleOf");
-        Err(ValidationError::single_type_error(
-            location.clone(),
-            location,
-            Location::new(),
-            LazyInstance::Ready(Cow::Borrowed(schema)),
-            JsonType::Number,
-        ))
     }
 }
 

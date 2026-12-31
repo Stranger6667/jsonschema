@@ -1,5 +1,4 @@
-use crate::{evaluation::InstancePosition, LazyInstance};
-use std::borrow::Cow;
+use crate::evaluation::InstancePosition;
 
 use crate::{
     compiler,
@@ -7,14 +6,15 @@ use crate::{
     evaluation::{ChildList, ErrorDescription},
     keywords::{
         discriminator::{Candidates, Discriminator, Dispatch, NoDispatch},
+        helpers::invalid_value,
         CompilationResult, CompiledKeyword, KeywordResult,
     },
     node::SchemaNode,
     paths::{LazyLocation, Location, RefTracker},
-    types::JsonType,
     validator::{EvaluationResult, Validate, ValidationContext},
     Json, Node, SerdeJson,
 };
+use jsonschema_graph::keyword_value;
 use serde_json::{Map, Value};
 
 pub(crate) struct OneOfValidator<F: Json, D = NoDispatch> {
@@ -27,39 +27,28 @@ impl OneOfValidator<SerdeJson> {
     #[inline]
     pub(crate) fn compile<'a, F: Json>(
         ctx: &compiler::Context<F>,
-        schema: &'a Value,
+        items: &'a [Value],
     ) -> CompilationResult<'a, F> {
-        if let Value::Array(items) = schema {
-            let ctx = ctx.new_at_location("oneOf");
-            let mut schemas = Vec::with_capacity(items.len());
-            for (idx, item) in items.iter().enumerate() {
-                let ctx = ctx.new_at_location(idx);
-                let node = compiler::compile(&ctx, ctx.as_resource_ref(item))?;
-                schemas.push(node);
-            }
-            let location = ctx.location().clone();
-            Ok(match Discriminator::compile(&ctx, items) {
-                Some(dispatch) => Box::new(OneOfValidator {
-                    schemas,
-                    dispatch,
-                    location,
-                }),
-                None => Box::new(OneOfValidator {
-                    schemas,
-                    dispatch: NoDispatch,
-                    location,
-                }),
-            })
-        } else {
-            let location = ctx.location().join("oneOf");
-            Err(ValidationError::single_type_error(
-                location.clone(),
-                location,
-                Location::new(),
-                LazyInstance::Ready(Cow::Borrowed(schema)),
-                JsonType::Array,
-            ))
+        let ctx = ctx.new_at_location("oneOf");
+        let mut schemas = Vec::with_capacity(items.len());
+        for (idx, item) in items.iter().enumerate() {
+            let ctx = ctx.new_at_location(idx);
+            let node = compiler::compile(&ctx, ctx.as_resource_ref(item))?;
+            schemas.push(node);
         }
+        let location = ctx.location().clone();
+        Ok(match Discriminator::compile(&ctx, items) {
+            Some(dispatch) => Box::new(OneOfValidator {
+                schemas,
+                dispatch,
+                location,
+            }),
+            None => Box::new(OneOfValidator {
+                schemas,
+                dispatch: NoDispatch,
+                location,
+            }),
+        })
     }
 }
 
@@ -317,12 +306,12 @@ pub(crate) fn compile<'a, F: Json>(
     _: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> KeywordResult<'a, F> {
-    match schema {
-        Value::Array(items) => match items.as_slice() {
-            [item] => SingleOneOfValidator::compile(ctx, item).map(CompiledKeyword::Check),
-            _ => OneOfValidator::compile(ctx, schema).map(CompiledKeyword::Check),
-        },
-        _ => OneOfValidator::compile(ctx, schema).map(CompiledKeyword::Check),
+    let items = keyword_value::array("oneOf", schema)
+        .map_err(|error| invalid_value(ctx, "oneOf", error))?;
+    if let [item] = items.as_slice() {
+        SingleOneOfValidator::compile(ctx, item).map(CompiledKeyword::Check)
+    } else {
+        OneOfValidator::compile(ctx, items).map(CompiledKeyword::Check)
     }
 }
 

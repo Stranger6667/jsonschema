@@ -3,13 +3,14 @@ use crate::{
     error::ValidationError,
     evaluation::{ChildList, ErrorDescription, InstancePosition},
     keywords::{
-        helpers::{fail_on_non_positive_integer, size_limit, unit, SchemaSite},
+        helpers::{invalid_value_at, unit, SchemaSite},
         BuiltinKeyword, CompiledKeyword, KeywordResult,
     },
     paths::{KeywordLocation, LazyLocation, RefTracker},
     validator::{evaluate_assertion, EvaluationResult, Validate, ValidationContext},
     Json, Node,
 };
+use jsonschema_graph::keyword_value;
 use serde_json::{Map, Value};
 
 pub(crate) struct MinLengthValidator {
@@ -174,8 +175,10 @@ pub(crate) fn length_range<F: Json>(
     ctx: &compiler::Context<F>,
     parent: &Map<String, Value>,
 ) -> Option<(u64, u64)> {
-    let minimum = size_limit(ctx, ctx.built_in_keyword(parent, "minLength")?)?;
-    let maximum = size_limit(ctx, ctx.built_in_keyword(parent, "maxLength")?)?;
+    let minimum =
+        keyword_value::size(ctx.draft(), ctx.built_in_keyword(parent, "minLength")?).ok()?;
+    let maximum =
+        keyword_value::size(ctx.draft(), ctx.built_in_keyword(parent, "maxLength")?).ok()?;
     Some((minimum, maximum))
 }
 
@@ -186,9 +189,8 @@ pub(crate) fn compile<'a, F: Json>(
     schema: &'a Value,
 ) -> KeywordResult<'a, F> {
     let location = ctx.keyword_location(BuiltinKeyword::MinLength);
-    let Some(minimum) = size_limit(ctx, schema) else {
-        return Err(fail_on_non_positive_integer(schema, location.clone()));
-    };
+    let minimum = keyword_value::size(ctx.draft(), schema)
+        .map_err(|error| invalid_value_at(location.clone(), error))?;
     if let Some((minimum, maximum)) = length_range(ctx, parent) {
         return Ok(CompiledKeyword::Combined(Box::new(LengthRangeValidator {
             minimum,

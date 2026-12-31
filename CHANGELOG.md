@@ -48,6 +48,7 @@
 - `hostname` accepting Punycode labels that decode to a label with `--` in the 3rd and 4th positions, such as `xn--aa---o47jg78q`, in Draft 7 and later.
 - Valid `pattern` with a lookaround, an unescaped `]` and a control character escape, such as `(?=])\cA`, rejected as an invalid regular expression.
 - Schemas with a non-string in a `required` of two names behind a reference building without an error when `properties` is also present.
+- Schemas with a non-schema `items`, an empty `allOf`, `anyOf`, `oneOf` or `type`, or a `multipleOf` of zero or less behind a reference building without an error.
 - Built-in `properties` and `patternProperties` applied beside `additionalProperties` when a custom keyword replaces them.
 - `validate` naming only the first of several unexpected properties in the error for `additionalProperties: false`.
 - Valid objects rejected when a `required` behind a `$ref` lists the same name twice.
@@ -95,6 +96,9 @@
 
 - `#[validator]` validators accepting invalid values for Draft 2019-09 schemas with `$recursiveAnchor` in a subschema beside `unevaluatedProperties` or `unevaluatedItems`.
 - `Pyo3` and `Magnus` validators failing to compile for Draft 2019-09 schemas with `$recursiveAnchor` and `unevaluatedProperties` or `unevaluatedItems`.
+- `#[jsonschema::validator]` ignoring a non-string `contentEncoding` or `contentMediaType` in Draft 2019-09 and later instead of failing the build.
+- `#[jsonschema::validator]` ignoring a non-boolean `exclusiveMinimum` or `exclusiveMaximum` in Draft 4 instead of failing the build.
+- `#[jsonschema::validator]` building without an error for an invalid `type` beside keywords such as `items` or `minLength`.
 
 #### Canonicalization
 

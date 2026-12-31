@@ -2,15 +2,17 @@ use crate::{
     compiler,
     error::ValidationError,
     node::SchemaNode,
-    paths::{LazyLocation, Location, RefTracker},
-    types::JsonType,
+    paths::{LazyLocation, RefTracker},
     validator::{EvaluationResult, Validate, ValidationContext},
-    Array, Json, LazyInstance, Node, SerdeJson,
+    Array, Json, Node, SerdeJson,
 };
+use jsonschema_graph::keyword_value;
 use serde_json::{Map, Value};
-use std::borrow::Cow;
 
-use super::{items::evaluate_tuple, CompilationResult, CompiledKeyword, KeywordResult};
+use super::{
+    helpers::invalid_value, items::evaluate_tuple, CompilationResult, CompiledKeyword,
+    KeywordResult,
+};
 
 pub(crate) struct PrefixItemsValidator<F: Json = SerdeJson> {
     schemas: Vec<SchemaNode<F>>,
@@ -95,18 +97,9 @@ pub(crate) fn compile<'a, F: Json>(
     _: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> KeywordResult<'a, F> {
-    if let Value::Array(items) = schema {
-        PrefixItemsValidator::compile(ctx, items).map(CompiledKeyword::Check)
-    } else {
-        let location = ctx.location().join("prefixItems");
-        Err(ValidationError::single_type_error(
-            location.clone(),
-            location,
-            Location::new(),
-            LazyInstance::Ready(Cow::Borrowed(schema)),
-            JsonType::Array,
-        ))
-    }
+    let items = keyword_value::array("prefixItems", schema)
+        .map_err(|error| invalid_value(ctx, "prefixItems", error))?;
+    PrefixItemsValidator::compile(ctx, items).map(CompiledKeyword::Check)
 }
 
 #[cfg(test)]

@@ -1,22 +1,20 @@
 use super::all_of::ObjectPart;
-use crate::{evaluation::InstancePosition, LazyInstance};
+use crate::evaluation::InstancePosition;
 use ahash::AHashSet;
-use std::borrow::Cow;
 
 use crate::{
     compiler,
     error::ValidationError,
     keywords::{
-        properties::required_pair, BoxedValidator, BuiltinKeyword, CompilationResult,
-        CompiledKeyword, KeywordResult, NoValidator,
+        helpers::invalid_value, properties::required_pair, BoxedValidator, BuiltinKeyword,
+        CompilationResult, CompiledKeyword, KeywordResult, NoValidator,
     },
-    paths::{lazy_evaluation_path, KeywordLocation, LazyLocation, Location, RefTracker},
+    paths::{lazy_evaluation_path, KeywordLocation, LazyLocation, RefTracker},
     properties::{KeyHead, NameBuckets, PropertyName},
-    types::JsonType,
-    unique,
     validator::{EvaluationResult, Validate, ValidationContext},
     Json, Node, Object, SerdeJson,
 };
+use jsonschema_graph::keyword_value;
 use referencing::Vocabulary;
 use serde_json::{Map, Value};
 
@@ -198,26 +196,13 @@ pub(crate) struct RequiredValidator<F: Json = SerdeJson> {
 impl RequiredValidator {
     #[inline]
     pub(crate) fn compile<F: Json>(
-        items: &[Value],
+        names: &[&str],
         location: KeywordLocation,
-    ) -> CompilationResult<'_, F> {
-        let mut required = Vec::with_capacity(items.len());
-        for item in items {
-            match item {
-                Value::String(string) => {
-                    required.push((PropertyName::new(string), F::prepare_key(string)));
-                }
-                _ => {
-                    return Err(ValidationError::single_type_error(
-                        location.clone(),
-                        location.clone(),
-                        Location::new(),
-                        LazyInstance::Ready(Cow::Borrowed(item)),
-                        JsonType::String,
-                    ))
-                }
-            }
-        }
+    ) -> CompilationResult<'static, F> {
+        let required: Vec<_> = names
+            .iter()
+            .map(|name| (PropertyName::new(name), F::prepare_key(name)))
+            .collect();
         let ordered = if F::SORTED_MEMBERS && required.len() > MAX_SCANNED_REQUIRED {
             let mut names: Vec<&str> = required.iter().map(|(name, _)| name.as_str()).collect();
             names.sort_unstable();
@@ -491,7 +476,7 @@ impl SingleItemRequiredValidator {
     pub(crate) fn compile<F: Json>(
         value: &str,
         location: KeywordLocation,
-    ) -> CompilationResult<'_, F> {
+    ) -> CompilationResult<'static, F> {
         Ok(Box::new(SingleItemRequiredValidator {
             value: value.to_string(),
             key: F::prepare_key(value),
@@ -793,35 +778,34 @@ pub(crate) fn compile<'a, F: Json>(
     parent: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> KeywordResult<'a, F> {
+    let names = keyword_value::property_names(schema)
+        .map_err(|error| invalid_value(ctx, "required", error))?;
+    let location = ctx.keyword_location(BuiltinKeyword::Required);
     // Fused validators compile under the applicator vocabulary only
-    if let Some(items) = schema
-        .as_array()
-        .filter(|_| ctx.has_vocabulary(&Vocabulary::Applicator))
-    {
+    if ctx.has_vocabulary(&Vocabulary::Applicator) {
         if checked_by_closed_object(ctx, parent).is_some() {
-            return compile_with_path(schema, ctx.keyword_location(BuiltinKeyword::Required))
+            return compile_names(names, location)
                 .map(|inner| Box::new(CheckedBySiblingValidator { inner }) as BoxedValidator<F>)
                 .map(CompiledKeyword::Check);
         }
 
-        if items.len() >= 2
+        if names.len() >= 2
             && parent.get("additionalProperties") == Some(&Value::Bool(false))
             && !parent.contains_key("patternProperties")
             && !ctx.is_keyword_overridden("additionalProperties")
             && !ctx.is_keyword_overridden("properties")
         {
-            if let Some(Value::Object(properties)) = parent.get("properties") {
+            if let (Value::Array(items), Some(Value::Object(properties))) =
+                (schema, parent.get("properties"))
+            {
                 if names_every_declared(items, properties) {
                     let declared = properties.len();
-                    return compile_with_path(
-                        schema,
-                        ctx.keyword_location(BuiltinKeyword::Required),
-                    )
-                    .map(|inner| {
-                        Box::new(EveryDeclaredRequiredValidator { inner, declared })
-                            as BoxedValidator<F>
-                    })
-                    .map(CompiledKeyword::Check);
+                    return compile_names(names, location)
+                        .map(|inner| {
+                            Box::new(EveryDeclaredRequiredValidator { inner, declared })
+                                as BoxedValidator<F>
+                        })
+                        .map(CompiledKeyword::Check);
                 }
             }
         }
@@ -830,85 +814,26 @@ pub(crate) fn compile<'a, F: Json>(
             return Ok(NoValidator::CheckedBySibling.into());
         }
     }
-    let location = ctx.keyword_location(BuiltinKeyword::Required);
-    compile_with_path(schema, location).map(CompiledKeyword::Check)
+    compile_names(names, location).map(CompiledKeyword::Check)
 }
 
 #[inline]
-pub(crate) fn compile_with_path<F: Json>(
-    schema: &Value,
+pub(crate) fn compile_names<F: Json>(
+    mut names: Vec<&str>,
     location: KeywordLocation,
-) -> CompilationResult<'_, F> {
-    match schema {
-        // The validators below count names, so each is there once. Of the items that are not
-        // strings, the first stays to be reported.
-        Value::Array(items) if !unique::is_unique(items) => {
-            let mut seen = AHashSet::with_capacity(items.len());
-            let distinct = items
-                .iter()
-                .filter(|item| seen.insert(item.as_str()))
-                .cloned()
-                .collect();
-            compile_with_path(&Value::Array(distinct), location).map_err(ValidationError::to_owned)
+) -> CompilationResult<'static, F> {
+    // The validators below count names, so each is there once.
+    if names.len() > 1 {
+        let mut seen = AHashSet::with_capacity(names.len());
+        names.retain(|name| seen.insert(*name));
+    }
+    match names.as_slice() {
+        [name] => SingleItemRequiredValidator::compile(name, location),
+        [first, second] => {
+            Required2Validator::compile((*first).to_owned(), (*second).to_owned(), location)
         }
-        Value::Array(items) => match items.len() {
-            1 => {
-                let item = &items[0];
-                if let Value::String(item) = item {
-                    SingleItemRequiredValidator::compile(item, location)
-                } else {
-                    Err(ValidationError::single_type_error(
-                        location.clone(),
-                        location.clone(),
-                        Location::new(),
-                        LazyInstance::Ready(Cow::Borrowed(item)),
-                        JsonType::String,
-                    ))
-                }
-            }
-            2 => {
-                let (first, second) = (&items[0], &items[1]);
-                match (first, second) {
-                    (Value::String(first), Value::String(second)) => {
-                        Required2Validator::compile(first.clone(), second.clone(), location)
-                    }
-                    (Value::String(_), other) | (other, _) => {
-                        Err(ValidationError::single_type_error(
-                            location.clone(),
-                            location.clone(),
-                            Location::new(),
-                            LazyInstance::Ready(Cow::Borrowed(other)),
-                            JsonType::String,
-                        ))
-                    }
-                }
-            }
-            3 => {
-                let (first, second, third) = (&items[0], &items[1], &items[2]);
-                match (first, second, third) {
-                    (Value::String(first), Value::String(second), Value::String(third)) => {
-                        Required3Validator::compile(first, second, third, location)
-                    }
-                    (Value::String(_), Value::String(_), other)
-                    | (Value::String(_), other, _)
-                    | (other, _, _) => Err(ValidationError::single_type_error(
-                        location.clone(),
-                        location.clone(),
-                        Location::new(),
-                        LazyInstance::Ready(Cow::Borrowed(other)),
-                        JsonType::String,
-                    )),
-                }
-            }
-            _ => RequiredValidator::compile(items, location),
-        },
-        _ => Err(ValidationError::single_type_error(
-            location.clone(),
-            location.clone(),
-            Location::new(),
-            LazyInstance::Ready(Cow::Borrowed(schema)),
-            JsonType::Array,
-        )),
+        [first, second, third] => Required3Validator::compile(first, second, third, location),
+        names => RequiredValidator::compile(names, location),
     }
 }
 

@@ -1260,3 +1260,116 @@ fn backend_emitter(snapshot: &str, attributes: &TokenStream, schema: &Value) {
     );
     insta::assert_snapshot!(snapshot, rendered);
 }
+
+fn without_whitespace(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+// Each keyword alone, and beside the ones that change how it is read.
+#[test_case(Draft::Draft4; "draft 4")]
+#[test_case(Draft::Draft6; "draft 6")]
+#[test_case(Draft::Draft7; "draft 7")]
+#[test_case(Draft::Draft201909; "draft 2019-09")]
+#[test_case(Draft::Draft202012; "draft 2020-12")]
+fn rejects_the_keyword_values_the_runtime_rejects(draft: Draft) {
+    let keywords = [
+        ("$dynamicRef", json!([{}])),
+        ("$recursiveRef", json!([{}])),
+        ("$ref", json!([{}])),
+        ("additionalItems", json!([{}, {"items": [{}]}])),
+        (
+            "additionalProperties",
+            json!([{}, {"properties": {"a": {}}}]),
+        ),
+        ("allOf", json!([{}, {"unevaluatedProperties": false}])),
+        ("anyOf", json!([{}, {"unevaluatedProperties": false}])),
+        ("const", json!([{}])),
+        ("contains", json!([{}])),
+        (
+            "contentEncoding",
+            json!([{}, {"contentMediaType": "application/json"}]),
+        ),
+        (
+            "contentMediaType",
+            json!([{}, {"contentEncoding": "base64"}]),
+        ),
+        ("contentSchema", json!([{}])),
+        ("dependencies", json!([{}])),
+        ("dependentRequired", json!([{}])),
+        ("dependentSchemas", json!([{}])),
+        ("else", json!([{}, {"if": {}}])),
+        ("enum", json!([{}, {"type": "string"}])),
+        ("exclusiveMaximum", json!([{}, {"maximum": 1}])),
+        ("exclusiveMinimum", json!([{}, {"minimum": 1}])),
+        ("format", json!([{}])),
+        ("if", json!([{}, {"then": {}}])),
+        ("items", json!([{}, {"additionalItems": {}}])),
+        ("maxContains", json!([{}, {"contains": {}}])),
+        (
+            "maxItems",
+            json!([{}, {"type": "array", "items": {"type": "number"}}]),
+        ),
+        ("maxLength", json!([{}, {"minLength": 1}])),
+        ("maxProperties", json!([{}])),
+        ("maximum", json!([{}, {"minimum": 1}])),
+        ("minContains", json!([{}, {"contains": {}}])),
+        (
+            "minItems",
+            json!([{}, {"type": "array", "items": {"type": "number"}}]),
+        ),
+        ("minLength", json!([{}, {"maxLength": 3}])),
+        ("minProperties", json!([{}])),
+        ("minimum", json!([{}, {"maximum": 3}])),
+        ("multipleOf", json!([{}])),
+        ("not", json!([{}])),
+        ("oneOf", json!([{}, {"unevaluatedProperties": false}])),
+        ("pattern", json!([{}])),
+        (
+            "patternProperties",
+            json!([{}, {"additionalProperties": false}]),
+        ),
+        ("prefixItems", json!([{}, {"items": false}])),
+        ("properties", json!([{}, {"additionalProperties": false}])),
+        ("propertyNames", json!([{}])),
+        (
+            "required",
+            json!([{}, {"properties": {"a": {}}, "additionalProperties": false}]),
+        ),
+        ("then", json!([{}, {"if": {}}])),
+        (
+            "type",
+            json!([{}, {"items": {"type": "number"}}, {"enum": [1]}]),
+        ),
+        ("unevaluatedItems", json!([{}])),
+        ("unevaluatedProperties", json!([{}])),
+        ("uniqueItems", json!([{}])),
+    ];
+    let values = json!([
+        null, true, 0, 5, -1, 1.5, -1.0, 2.0, "#", [], [5], ["#"], ["object"], ["object", "#"], [{}], {},
+        {"#": 5}, {"#": ["a", 1]}, {"#": ["a"]},
+    ]);
+    let mut disagreements = Vec::new();
+    for (keyword, siblings) in keywords {
+        for siblings in siblings.as_array().expect("an array") {
+            for value in values.as_array().expect("an array") {
+                // Nothing validates a schema at a location the meta-schema does not know.
+                let mut schema = json!({"$ref": "#/elsewhere", "elsewhere": siblings});
+                schema["elsewhere"][keyword] = value.clone();
+                let runtime = jsonschema::options().with_draft(draft).build(&schema);
+                // Whitespace depends on where the lines of the generated code break.
+                let generated =
+                    without_whitespace(&schema_to_code_with_draft(schema.clone(), draft));
+                let agrees = match &runtime {
+                    Ok(_) => !generated.contains("compile_error!"),
+                    Err(error) => {
+                        generated.contains(&without_whitespace(&format!("{:?}", error.to_string())))
+                    }
+                };
+                if !agrees {
+                    disagreements.push(schema);
+                }
+            }
+        }
+    }
+    assert_eq!(disagreements, Vec::<Value>::new());
+}

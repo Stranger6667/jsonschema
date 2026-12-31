@@ -1,5 +1,4 @@
-use crate::{evaluation::InstancePosition, LazyInstance};
-use std::borrow::Cow;
+use crate::evaluation::InstancePosition;
 
 use crate::{
     compiler,
@@ -8,13 +7,13 @@ use crate::{
     keywords::discriminator::{Candidates, Discriminator, Dispatch, NoDispatch},
     node::SchemaNode,
     paths::{LazyLocation, Location, RefTracker},
-    types::JsonType,
     validator::{EvaluationResult, Validate, ValidationContext},
     Json, Node, SerdeJson,
 };
+use jsonschema_graph::keyword_value;
 use serde_json::{Map, Value};
 
-use super::{CompilationResult, CompiledKeyword, KeywordResult};
+use super::{helpers::invalid_value, CompilationResult, CompiledKeyword, KeywordResult};
 
 pub(crate) struct AnyOfValidator<F: Json, D = NoDispatch> {
     schemas: Vec<SchemaNode<F>>,
@@ -266,20 +265,12 @@ pub(crate) fn compile<'a, F: Json>(
     _: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> KeywordResult<'a, F> {
-    if let Value::Array(items) = schema {
-        match items.as_slice() {
-            [item] => SingleAnyOfValidator::compile(ctx, item).map(CompiledKeyword::Check),
-            items => AnyOfValidator::compile(ctx, items).map(CompiledKeyword::Check),
-        }
+    let items = keyword_value::array("anyOf", schema)
+        .map_err(|error| invalid_value(ctx, "anyOf", error))?;
+    if let [item] = items.as_slice() {
+        SingleAnyOfValidator::compile(ctx, item).map(CompiledKeyword::Check)
     } else {
-        let location = ctx.location().join("anyOf");
-        Err(ValidationError::single_type_error(
-            location.clone(),
-            location,
-            Location::new(),
-            LazyInstance::Ready(Cow::Borrowed(schema)),
-            JsonType::Array,
-        ))
+        AnyOfValidator::compile(ctx, items).map(CompiledKeyword::Check)
     }
 }
 

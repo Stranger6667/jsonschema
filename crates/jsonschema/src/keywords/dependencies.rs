@@ -5,13 +5,17 @@ use crate::{
     compiler,
     error::ValidationError,
     evaluation::{ChildList, ErrorDescription},
-    keywords::{required, BoxedValidator, CompilationResult, CompiledKeyword, KeywordResult},
+    keywords::{
+        helpers::{invalid_value, invalid_value_at},
+        required, BoxedValidator, CompilationResult, CompiledKeyword, KeywordResult,
+    },
     node::SchemaNode,
     paths::{LazyLocation, Location, RefTracker},
-    types::JsonType,
+    unique,
     validator::{EvaluationResult, Validate, ValidationContext},
     Json, Node, Object, SerdeJson,
 };
+use jsonschema_graph::keyword_value;
 use serde_json::{Map, Value};
 
 pub(crate) struct DependenciesValidator<F: Json = SerdeJson> {
@@ -45,33 +49,26 @@ impl DependenciesValidator {
         ctx: &compiler::Context<F>,
         schema: &'a Value,
     ) -> CompilationResult<'a, F> {
-        if let Value::Object(map) = schema {
-            let kctx = ctx.new_at_location("dependencies");
-            let mut dependencies = Vec::with_capacity(map.len());
-            for (key, subschema) in map {
-                let ctx = kctx.new_at_location(key.as_str());
-                let s = match subschema {
-                    Value::Array(_) => Dependency::Names(required::compile_with_path(
-                        subschema,
+        let map = keyword_value::object(schema)
+            .map_err(|error| invalid_value(ctx, "dependencies", error))?;
+        let kctx = ctx.new_at_location("dependencies");
+        let mut dependencies = Vec::with_capacity(map.len());
+        for (key, subschema) in map {
+            let ctx = kctx.new_at_location(key.as_str());
+            let s = match subschema {
+                Value::Array(_) => {
+                    let names = keyword_value::property_names(subschema)
+                        .map_err(|error| invalid_value_at(kctx.location().clone(), error))?;
+                    Dependency::Names(required::compile_names(
+                        names,
                         kctx.location().clone().into(),
-                    )?),
-                    _ => {
-                        Dependency::Schema(compiler::compile(&ctx, ctx.as_resource_ref(subschema))?)
-                    }
-                };
-                dependencies.push((F::prepare_key(key), s));
-            }
-            Ok(Box::new(DependenciesValidator { dependencies }))
-        } else {
-            let location = ctx.location().join("dependencies");
-            Err(ValidationError::single_type_error(
-                location.clone(),
-                location,
-                Location::new(),
-                LazyInstance::Ready(Cow::Borrowed(schema)),
-                JsonType::Object,
-            ))
+                    )?)
+                }
+                _ => Dependency::Schema(compiler::compile(&ctx, ctx.as_resource_ref(subschema))?),
+            };
+            dependencies.push((F::prepare_key(key), s));
         }
+        Ok(Box::new(DependenciesValidator { dependencies }))
     }
 }
 
@@ -200,47 +197,35 @@ impl DependentRequiredValidator {
         ctx: &compiler::Context<F>,
         schema: &'a Value,
     ) -> CompilationResult<'a, F> {
-        if let Value::Object(map) = schema {
-            let kctx = ctx.new_at_location("dependentRequired");
-            let mut dependencies = Vec::with_capacity(map.len());
-            for (key, subschema) in map {
-                let ictx = kctx.new_at_location(key.as_str());
-                if let Value::Array(dependency_array) = subschema {
-                    if !crate::unique::is_unique(dependency_array) {
-                        let location = ictx.location().clone();
-                        return Err(ValidationError::unique_items(
-                            location.clone(),
-                            location,
-                            Location::new(),
-                            LazyInstance::Ready(Cow::Borrowed(subschema)),
-                        ));
-                    }
-                    dependencies.push((
-                        F::prepare_key(key),
-                        required::compile_with_path(subschema, kctx.location().clone().into())?,
-                    ));
-                } else {
-                    let location = ictx.location().clone();
-                    return Err(ValidationError::single_type_error(
-                        location.clone(),
-                        location,
-                        Location::new(),
-                        LazyInstance::Ready(Cow::Borrowed(subschema)),
-                        JsonType::Array,
-                    ));
-                }
+        let map = keyword_value::object(schema)
+            .map_err(|error| invalid_value(ctx, "dependentRequired", error))?;
+        let kctx = ctx.new_at_location("dependentRequired");
+        let mut dependencies = Vec::with_capacity(map.len());
+        for (key, subschema) in map {
+            let ictx = kctx.new_at_location(key.as_str());
+            let names = keyword_value::property_names(subschema).map_err(|error| {
+                // An error in a name is located at the keyword.
+                let ctx = if subschema.is_array() { &kctx } else { &ictx };
+                invalid_value_at(ctx.location().clone(), error)
+            })?;
+            if subschema
+                .as_array()
+                .is_some_and(|names| !unique::is_unique(names))
+            {
+                let location = ictx.location().clone();
+                return Err(ValidationError::unique_items(
+                    location.clone(),
+                    location,
+                    Location::new(),
+                    LazyInstance::Ready(Cow::Borrowed(subschema)),
+                ));
             }
-            Ok(Box::new(DependentRequiredValidator { dependencies }))
-        } else {
-            let location = ctx.location().join("dependentRequired");
-            Err(ValidationError::single_type_error(
-                location.clone(),
-                location,
-                Location::new(),
-                LazyInstance::Ready(Cow::Borrowed(schema)),
-                JsonType::Object,
-            ))
+            dependencies.push((
+                F::prepare_key(key),
+                required::compile_names(names, kctx.location().clone().into())?,
+            ));
         }
+        Ok(Box::new(DependentRequiredValidator { dependencies }))
     }
 }
 impl<F: Json> Validate<F> for DependentRequiredValidator<F> {
@@ -325,25 +310,16 @@ impl DependentSchemasValidator {
         ctx: &compiler::Context<F>,
         schema: &'a Value,
     ) -> CompilationResult<'a, F> {
-        if let Value::Object(map) = schema {
-            let ctx = ctx.new_at_location("dependentSchemas");
-            let mut dependencies = Vec::with_capacity(map.len());
-            for (key, subschema) in map {
-                let ctx = ctx.new_at_location(key.as_str());
-                let schema_nodes = compiler::compile(&ctx, ctx.as_resource_ref(subschema))?;
-                dependencies.push((F::prepare_key(key), schema_nodes));
-            }
-            Ok(Box::new(DependentSchemasValidator { dependencies }))
-        } else {
-            let location = ctx.location().join("dependentSchemas");
-            Err(ValidationError::single_type_error(
-                location.clone(),
-                location,
-                Location::new(),
-                LazyInstance::Ready(Cow::Borrowed(schema)),
-                JsonType::Object,
-            ))
+        let map = keyword_value::object(schema)
+            .map_err(|error| invalid_value(ctx, "dependentSchemas", error))?;
+        let ctx = ctx.new_at_location("dependentSchemas");
+        let mut dependencies = Vec::with_capacity(map.len());
+        for (key, subschema) in map {
+            let ctx = ctx.new_at_location(key.as_str());
+            let schema_nodes = compiler::compile(&ctx, ctx.as_resource_ref(subschema))?;
+            dependencies.push((F::prepare_key(key), schema_nodes));
         }
+        Ok(Box::new(DependentSchemasValidator { dependencies }))
     }
 }
 impl<F: Json> Validate<F> for DependentSchemasValidator<F> {

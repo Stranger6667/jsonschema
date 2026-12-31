@@ -9,7 +9,7 @@ repository.workspace = true
 license.workspace = true
 
 [features]
-arbitrary-precision = ["serde_json/arbitrary_precision"]
+arbitrary-precision = ["serde_json/arbitrary_precision", "jsonschema-graph/arbitrary-precision"]
 float-roundtrip = ["serde_json/float_roundtrip"]
 bench = []
 
@@ -17,6 +17,7 @@ bench = []
 fancy-regex = "0.22.0"
 indexmap = "2"
 jsonschema-graph = { version = "0.68.0", path = "../jsonschema-graph" }
+jsonschema-value = { version = "0.68.0", path = "../jsonschema-value", default-features = false }
 jsonschema-regex = { version = "0.68.0", path = "../jsonschema-regex" }
 percent-encoding = "2.3"
 proc-macro2 = "1"

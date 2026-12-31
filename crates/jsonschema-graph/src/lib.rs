@@ -1,4 +1,5 @@
 //! One node per subschema a schema applies, and one edge per keyword that applies one.
+pub mod keyword_value;
 mod memo;
 
 pub use memo::{

@@ -1,15 +1,17 @@
 use crate::{codegen::emit::ValueEmitter, context::CompileContext};
+use jsonschema_graph::keyword_value;
 use quote::{format_ident, quote};
 use serde_json::Value;
 
-use super::super::{invalid_schema_type_expression, CompiledExpr};
+use super::super::{invalid_keyword_value_expression, CompiledExpr};
 
 pub(in super::super) fn compile<E: ValueEmitter>(
     ctx: &CompileContext<'_, E>,
     value: &Value,
 ) -> CompiledExpr {
-    let Value::Array(variants) = value else {
-        return invalid_schema_type_expression(value, &["array"]);
+    let variants = match keyword_value::array("enum", value) {
+        Ok(variants) => variants,
+        Err(error) => return invalid_keyword_value_expression(error),
     };
     let schema_path = ctx.schema_path_for_keyword("enum");
     let enum_json = serde_json::to_string(value).expect("Failed to serialize enum value");

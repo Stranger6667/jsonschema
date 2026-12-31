@@ -1,21 +1,16 @@
-use super::super::{
-    errors::{invalid_schema_exclusive_minimum_expression, invalid_schema_type_expression},
-    CompileContext, CompiledExpr,
-};
+use super::super::{errors::invalid_keyword_value_expression, CompileContext, CompiledExpr};
 use crate::codegen::emit::ValueEmitter;
+use jsonschema_graph::keyword_value;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use serde_json::Value;
 
 pub(crate) fn compile<E: ValueEmitter>(ctx: &CompileContext<'_, E>, value: &Value) -> CompiledExpr {
     let err_instance = E::err_instance(format_ident!("instance"));
-    let check = generate_multiple_of_check(value);
-
-    // For an invalid `multipleOf` value the check is a compile error.
-    if !value.is_number() || !is_strictly_positive_number(value) {
-        return CompiledExpr::from_error(check);
+    if let Err(error) = keyword_value::number("multipleOf", value) {
+        return invalid_keyword_value_expression(error);
     }
-
+    let check = generate_multiple_of_check(value);
     let schema_path = ctx.schema_path_for_keyword("multipleOf");
 
     #[cfg(not(feature = "arbitrary-precision"))]
@@ -50,13 +45,6 @@ pub(crate) fn compile<E: ValueEmitter>(ctx: &CompileContext<'_, E>, value: &Valu
 }
 
 fn generate_multiple_of_check(value: &Value) -> TokenStream {
-    if !value.is_number() {
-        return invalid_schema_type_expression(value, &["number"]).into_token_stream();
-    }
-    if !is_strictly_positive_number(value) {
-        return invalid_schema_exclusive_minimum_expression(value, "0").into_token_stream();
-    }
-
     #[cfg(feature = "arbitrary-precision")]
     if requires_arbitrary_precision_path(value) {
         let limit_literal = value.to_string();
@@ -79,26 +67,6 @@ fn generate_multiple_of_check(value: &Value) -> TokenStream {
     } else {
         quote! { __num::is_multiple_of_float(n, #divisor) }
     }
-}
-
-fn is_strictly_positive_number(value: &Value) -> bool {
-    let number = value.as_number().expect("multipleOf is a JSON number");
-    if let Some(unsigned) = number.as_u64() {
-        return unsigned > 0;
-    }
-    if let Some(signed) = number.as_i64() {
-        return signed > 0;
-    }
-    // The written digits, not `as_f64`: a tiny positive number reads as `0.0` there.
-    let raw = number.to_string();
-    if raw.starts_with('-') {
-        return false;
-    }
-    raw.split(['e', 'E']).next().is_some_and(|significand| {
-        significand
-            .bytes()
-            .any(|byte| byte.is_ascii_digit() && byte != b'0')
-    })
 }
 
 #[cfg(feature = "arbitrary-precision")]

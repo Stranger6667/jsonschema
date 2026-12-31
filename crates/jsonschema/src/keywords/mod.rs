@@ -652,13 +652,24 @@ mod tests {
     #[test_case(Draft::Draft202012, &json!({"uniqueItems": 1}), r#"1 is not of type "boolean""#, "/uniqueItems"; "uniqueItems in 2020-12")]
     #[test_case(Draft::Draft7, &json!({"propertyNames": []}), r#"[] is not of types "boolean", "object""#, "/propertyNames"; "propertyNames in draft 7")]
     #[test_case(Draft::Draft202012, &json!({"propertyNames": 5}), r#"5 is not of types "boolean", "object""#, "/propertyNames"; "propertyNames in 2020-12")]
+    #[test_case(Draft::Draft4, &json!({"items": 5}), r#"5 is not of types "boolean", "object""#, "/items"; "items in draft 4")]
+    #[test_case(Draft::Draft202012, &json!({"items": null}), r#"null is not of types "boolean", "object""#, "/items"; "items in 2020-12")]
+    #[test_case(Draft::Draft202012, &json!({"prefixItems": [{}], "items": "x"}), r#""x" is not of types "boolean", "object""#, "/items"; "items beside prefixItems")]
     #[test_case(Draft::Draft201909, &json!({"contentMediaType": 5}), r#"5 is not of type "string""#, "/contentMediaType"; "contentMediaType in 2019-09")]
     #[test_case(Draft::Draft202012, &json!({"contentEncoding": true}), r#"true is not of type "string""#, "/contentEncoding"; "contentEncoding in 2020-12")]
     #[test_case(Draft::Draft4, &json!({"maximum": 10, "exclusiveMaximum": 5}), r#"5 is not of type "boolean""#, "/exclusiveMaximum"; "exclusiveMaximum in draft 4")]
     #[test_case(Draft::Draft4, &json!({"minimum": 1, "exclusiveMinimum": 5}), r#"5 is not of type "boolean""#, "/exclusiveMinimum"; "exclusiveMinimum in draft 4")]
     #[test_case(Draft::Draft7, &json!({"properties": {}, "required": [1, "a"]}), r#"1 is not of type "string""#, "/required"; "first of two required names")]
     #[test_case(Draft::Draft202012, &json!({"properties": {}, "required": ["a", 1]}), r#"1 is not of type "string""#, "/required"; "second of two required names")]
-    fn a_value_of_the_wrong_type_behind_a_reference_fails_the_build(
+    #[test_case(Draft::Draft4, &json!({"allOf": []}), "[] has less than 1 item", "/allOf"; "empty allOf in draft 4")]
+    #[test_case(Draft::Draft202012, &json!({"anyOf": []}), "[] has less than 1 item", "/anyOf"; "empty anyOf in 2020-12")]
+    #[test_case(Draft::Draft202012, &json!({"oneOf": []}), "[] has less than 1 item", "/oneOf"; "empty oneOf in 2020-12")]
+    #[test_case(Draft::Draft4, &json!({"type": []}), "[] has less than 1 item", "/type"; "empty type in draft 4")]
+    #[test_case(Draft::Draft202012, &json!({"type": []}), "[] has less than 1 item", "/type"; "empty type in 2020-12")]
+    #[test_case(Draft::Draft4, &json!({"multipleOf": 0}), "0 is less than or equal to the minimum of 0", "/multipleOf"; "zero multipleOf in draft 4")]
+    #[test_case(Draft::Draft202012, &json!({"multipleOf": -0.5}), "-0.5 is less than or equal to the minimum of 0", "/multipleOf"; "negative multipleOf in 2020-12")]
+    #[test_case(Draft::Draft7, &json!({"minItems": -1.0}), "-1.0 is less than the minimum of 0", "/minItems"; "negative minItems with a fraction")]
+    fn a_value_the_keyword_does_not_take_behind_a_reference_fails_the_build(
         draft: Draft,
         subschema: &Value,
         message: &str,
@@ -888,6 +899,27 @@ mod tests {
                 "{schema} should not build"
             );
         }
+    }
+
+    // Without the raw JSON text `-0` reads as `-0.0`, a non-integer in Draft 4.
+    #[cfg_attr(
+        feature = "arbitrary-precision",
+        test_case(Draft::Draft4, "-0"; "negative zero in draft 4")
+    )]
+    #[test_case(Draft::Draft6, "-0"; "negative zero in draft 6")]
+    #[test_case(Draft::Draft202012, "-0"; "negative zero in 2020-12")]
+    #[test_case(Draft::Draft202012, "0e5"; "zero with an exponent in 2020-12")]
+    fn zero_as_a_size_bound(draft: Draft, limit: &str) {
+        let schema: Value = serde_json::from_str(&format!(
+            r##"{{"$ref": "#/elsewhere", "elsewhere": {{"maxItems": {limit}}}}}"##
+        ))
+        .expect("Invalid JSON");
+        let validator = crate::options()
+            .with_draft(draft)
+            .build(&schema)
+            .expect("Invalid schema");
+        assert!(validator.is_valid(&json!([])));
+        assert!(!validator.is_valid(&json!([1])));
     }
 
     #[test]

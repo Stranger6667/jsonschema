@@ -1,11 +1,12 @@
 use crate::codegen::emit::ValueEmitter;
+use jsonschema_graph::keyword_value;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use referencing::Draft;
 use serde_json::Value;
 
 use super::super::{
-    draft::DraftExt, errors::invalid_schema_type_expression, CompileContext, CompiledExpr,
+    draft::DraftExt, errors::invalid_keyword_value_expression, CompileContext, CompiledExpr,
 };
 use crate::context::{PatternEngineConfig, PatternSyntaxConfig, UriFormatCache};
 
@@ -218,8 +219,9 @@ pub(crate) fn compile<E: ValueEmitter>(
     ctx: &mut CompileContext<'_, E>,
     value: &Value,
 ) -> Option<CompiledExpr> {
-    let Some(format_name) = value.as_str() else {
-        return Some(invalid_schema_type_expression(value, &["string"]));
+    let format_name = match keyword_value::string(value) {
+        Ok(format_name) => format_name.as_str(),
+        Err(error) => return Some(invalid_keyword_value_expression(error)),
     };
 
     if !ctx.validates_formats() {

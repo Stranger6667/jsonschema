@@ -7,7 +7,7 @@ use crate::{
     evaluation::{Annotations, ChildList, EvaluationNode, InstancePosition},
     hash::AHashMap,
     keywords::{
-        helpers::{false_schema_unit, unit_over, SchemaSite},
+        helpers::{false_schema_unit, invalid_value, unit_over, SchemaSite},
         BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult,
     },
     node::SchemaNode,
@@ -22,10 +22,11 @@ use crate::{
     types::JsonType,
     unfinished_matches::MatchSite,
     validator::{EvaluationResult, Validate, ValidationContext},
-    Json, LazyInstance, Node, Object,
+    Json, Node, Object,
 };
+use jsonschema_graph::keyword_value;
 use serde_json::{Map, Value};
-use std::{borrow::Cow, sync::Arc};
+use std::sync::Arc;
 
 /// Where a fused validator's `properties`, `patternProperties` and `additionalProperties` units
 /// sit; the first two only when the schema has them and no custom keyword takes them over.
@@ -1445,18 +1446,12 @@ fn precompute_property_pattern_indices<R: RegexEngine, F: Json>(
     result
 }
 
-fn properties_not_an_object<'a, F: Json>(
+/// The `properties` beside `additionalProperties`.
+fn declared_properties<'a, F: Json>(
     ctx: &compiler::Context<F>,
     properties: &'a Value,
-) -> ValidationError<'a> {
-    let location = ctx.location().join("properties");
-    ValidationError::single_type_error(
-        location.clone(),
-        location,
-        Location::new(),
-        LazyInstance::Ready(Cow::Borrowed(properties)),
-        JsonType::Object,
-    )
+) -> Result<&'a Map<String, Value>, ValidationError<'a>> {
+    keyword_value::object(properties).map_err(|error| invalid_value(ctx, "properties", error))
 }
 
 /// Compiles `additionalProperties` beside `properties` alone.
@@ -1465,9 +1460,7 @@ fn compile_with_properties<'a, F: Json>(
     properties: &'a Value,
     schema: &'a Value,
 ) -> CompilationResult<'a, F> {
-    let Value::Object(map) = properties else {
-        return Err(properties_not_an_object(ctx, properties));
-    };
+    let map = declared_properties(ctx, properties)?;
     if map.len() < HASHMAP_THRESHOLD {
         build_with_properties(ctx, compile_small_map(ctx, map)?, schema)
     } else {
@@ -1550,11 +1543,9 @@ fn compile_with_patterns<'a, R, F: Json>(
 where
     R: PropertyPattern + 'static,
 {
-    let properties = match properties {
-        Some(Value::Object(map)) => Some(map),
-        Some(properties) => return Err(properties_not_an_object(ctx, properties)),
-        None => None,
-    };
+    let properties = properties
+        .map(|properties| declared_properties(ctx, properties))
+        .transpose()?;
     if let Value::Bool(false) = schema {
         build_with_patterns(ctx, properties, patterns, FalseSchema)
     } else {
@@ -1645,31 +1636,22 @@ fn compile_schema<'a, F: Json>(
 ) -> CompilationResult<'a, F> {
     let properties = parent.get("properties");
     if let Some(patterns) = parent.get("patternProperties") {
-        if let Value::Object(obj) = patterns {
-            // `patternProperties` steps aside here, so this validator compiles its patterns
-            match ctx.config().pattern_options() {
-                PatternEngineOptions::FancyRegex { .. } => {
-                    let patterns = compile_property_patterns(ctx, obj, |pattern| {
-                        ctx.get_or_compile_regex(pattern)
-                    });
-                    compile_with_patterns(ctx, properties, patterns?, schema)
-                }
-                PatternEngineOptions::Regex { .. } => {
-                    let patterns = compile_property_patterns(ctx, obj, |pattern| {
-                        ctx.get_or_compile_standard_regex(pattern)
-                    });
-                    compile_with_patterns(ctx, properties, patterns?, schema)
-                }
+        let obj = keyword_value::object(patterns)
+            .map_err(|error| invalid_value(ctx, "patternProperties", error))?;
+        // `patternProperties` steps aside here, so this validator compiles its patterns
+        match ctx.config().pattern_options() {
+            PatternEngineOptions::FancyRegex { .. } => {
+                let patterns = compile_property_patterns(ctx, obj, |pattern| {
+                    ctx.get_or_compile_regex(pattern)
+                });
+                compile_with_patterns(ctx, properties, patterns?, schema)
             }
-        } else {
-            let location = ctx.location().join("patternProperties");
-            Err(ValidationError::single_type_error(
-                location.clone(),
-                location,
-                Location::new(),
-                LazyInstance::Ready(Cow::Borrowed(patterns)),
-                JsonType::Object,
-            ))
+            PatternEngineOptions::Regex { .. } => {
+                let patterns = compile_property_patterns(ctx, obj, |pattern| {
+                    ctx.get_or_compile_standard_regex(pattern)
+                });
+                compile_with_patterns(ctx, properties, patterns?, schema)
+            }
         }
     } else {
         match schema {

@@ -1,27 +1,24 @@
-use crate::LazyInstance;
-use std::borrow::Cow;
-
 use crate::{
     compiler,
     error::ValidationError,
     evaluation::{Annotations, ChildList, ErrorDescription, InstancePosition},
     keywords::{
         additional_properties::checks_declared,
-        helpers::{unit, unit_over, SchemaSite},
+        helpers::{invalid_value, unit, unit_over, SchemaSite},
         required::CheckedBySiblingValidator,
         BoxedValidator, BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult,
         NoValidator,
     },
     node::SchemaNode,
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{LazyLocation, RefTracker},
     properties::{
         compile_big_map, scan_members, BigValidatorsMap, KeyHead, NameLengths,
         PropertiesValidatorsMap as _, PropertyName, HASHMAP_THRESHOLD,
     },
-    types::JsonType,
     validator::{EvaluationResult, Validate, ValidationContext},
     Json, Node, Object, SerdeJson,
 };
+use jsonschema_graph::keyword_value;
 use referencing::{Draft, Vocabulary};
 use serde_json::{Map, Value};
 
@@ -741,16 +738,8 @@ pub(crate) fn compile<'a, F: Json>(
     if checks_declared(ctx, parent) {
         return Ok(NoValidator::CheckedBySibling.into());
     }
-    let Value::Object(map) = schema else {
-        let location = ctx.location().join("properties");
-        return Err(ValidationError::single_type_error(
-            location.clone(),
-            location,
-            Location::new(),
-            LazyInstance::Ready(Cow::Borrowed(schema)),
-            JsonType::Object,
-        ));
-    };
+    let map =
+        keyword_value::object(schema).map_err(|error| invalid_value(ctx, "properties", error))?;
     if checked_by_unevaluated(ctx, parent).is_some() {
         SmallPropertiesValidator::compile(ctx, map)
             .map(|inner| Box::new(CheckedBySiblingValidator { inner }) as BoxedValidator<F>)

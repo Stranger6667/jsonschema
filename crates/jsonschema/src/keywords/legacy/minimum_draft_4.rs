@@ -1,9 +1,9 @@
 use crate::{
     compiler,
-    keywords::{helpers::keyword_type_error, minmax, KeywordResult},
-    types::JsonType,
+    keywords::{helpers::invalid_value, minmax, KeywordResult},
     Json,
 };
+use jsonschema_graph::keyword_value;
 use serde_json::{Map, Value};
 
 #[inline]
@@ -12,14 +12,14 @@ pub(crate) fn compile<'a, F: Json>(
     parent: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> KeywordResult<'a, F> {
-    match ctx.built_in_keyword(parent, "exclusiveMinimum") {
-        Some(Value::Bool(true)) => minmax::compile_exclusive_minimum(ctx, parent, schema),
-        Some(Value::Bool(false)) | None => minmax::compile_minimum(ctx, parent, schema),
-        Some(value) => Err(keyword_type_error(
-            ctx,
-            "exclusiveMinimum",
-            value,
-            JsonType::Boolean,
-        )),
+    let exclusive = ctx
+        .built_in_keyword(parent, "exclusiveMinimum")
+        .map(keyword_value::boolean)
+        .transpose()
+        .map_err(|error| invalid_value(ctx, "exclusiveMinimum", error))?;
+    if exclusive == Some(true) {
+        minmax::compile_exclusive_minimum(ctx, parent, schema)
+    } else {
+        minmax::compile_minimum(ctx, parent, schema)
     }
 }
