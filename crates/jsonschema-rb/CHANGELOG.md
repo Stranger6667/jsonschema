@@ -4,52 +4,88 @@
 
 ### Performance
 
+#### Building a validator
+
 - Building a validator up to 7% faster, most for schemas with many keywords.
-- `evaluate` up to 17x faster, with less memory, for `contains` that rejects most items and for `if` that rejects the instance.
 - Building a validator up to 2% faster for schemas with `enum`.
 - Building a validator up to 3x faster for schemas with `unevaluatedProperties` or `unevaluatedItems` and definitions that refer to each other in a loop.
+- Building a validator up to 8% faster for small schemas.
+
+#### `Registry`
+
 - Building a `Registry` in time proportional to the number of its documents instead of the square of that number.
 - Building a validator with a shared `Registry` in time independent of the number of documents in it.
-- First `is_valid` call for `allOf` in time proportional to the number of properties its branches declare instead of the square of that number.
-- Building a validator up to 8% faster for small schemas.
 - Building a `Registry` of many documents about 17% faster.
+
+#### Validation
+
+- `evaluate` up to 17x faster, with less memory, for `contains` that rejects most items and for `if` that rejects the instance.
+- First `is_valid` call for `allOf` in time proportional to the number of properties its branches declare instead of the square of that number.
 - `JsonTextValidator` up to 18x faster on objects checked against `required` with more than 16 names.
-- `JSONSchema.canonicalize` up to 8x faster for `anyOf` with many separate ranges of numbers, string lengths or array lengths.
 - `JsonTextValidator#each_error` in time proportional to the number of errors inside a large array or object instead of its square.
+
+#### Canonicalization
+
+- `JSONSchema.canonicalize` up to 8x faster for `anyOf` with many separate ranges of numbers, string lengths or array lengths.
 - `JSONSchema.canonicalize` up to 5% faster for schemas with many recursive `$ref`s.
 - `CanonicalSchema#subtract` up to 14% faster for schemas with recursive `$ref`s.
 
 ### Fixed
 
+#### Keywords
+
 - `validate!` naming only the first of several unexpected properties in the error for `additionalProperties: false`.
+- Valid objects rejected when a `required` behind a `$ref` lists the same name twice.
+- Process crash on Ruby 3.2 when a schema names an empty property, such as `""` in `dependencies` or `required`.
+- `hostname` rejecting Punycode labels with an uppercase or mixed-case `xn--` prefix, such as `Xn--bcher-kva.example`, in Draft 7 and later.
+- Schemas with a non-string in a `required` of two names behind a reference building without an error when `properties` is also present.
+- Built-in `properties` and `patternProperties` applied beside `additionalProperties` when a custom keyword replaces them.
+- `hostname` accepting Punycode labels that decode to a label with `--` in the 3rd and 4th positions, such as `xn--aa---o47jg78q`, in Draft 7 and later.
+
+#### Recursive schemas and instances
+
+- Panic during validation for schemas with `unevaluatedProperties` and recursive references under `patternProperties`.
+- Wrong results and exponential validation time for recursive schemas on a `Hash` or `Array` that contains itself.
+- Stack overflow during validation for schemas with `unevaluatedProperties` that refer back to themselves through `not` inside `if`.
+
+#### Exponential time and high memory use
+
 - Exponential validation time for nested arrays that `unevaluatedItems` rejects when its subschema has `unevaluatedItems` too.
 - Exponential time when building a validator for schemas with many `$id` documents that refer to each other.
 - Memory use growing with the square of the depth when building a validator for nested `not`.
 - Memory use growing with the square of the number of `allOf`, `anyOf` or `oneOf` branches when building a validator for branches with the same `$ref`.
+- Slow validation and high memory use for deeply nested schemas that each have `unevaluatedProperties` or `unevaluatedItems`.
+- Exponential validation time for nested arrays and objects when the schema of each level has `unevaluatedProperties` or `unevaluatedItems`.
+- Exponential validation time for nested schemas that each check the same value with `unevaluatedProperties` or `unevaluatedItems`.
+- Exponential validation time for schemas where many `$ref`s lead to the same definition.
+
+#### References
+
+- `dereference` output failing to build when a keyword that a circular `$ref` overrides in Draft 4, 6 or 7 refers to a schema that is only in another such keyword.
+- `$ref` failing to resolve when the base URI has a fragment.
+- `$ref` failing to resolve a JSON Pointer whose leading `/` is percent-encoded as `%2F`.
+
+#### `evaluate`
+
+- `$comment` and `$vocabulary` reported as annotations by `evaluate`.
+- Wrong `evaluate` annotations for `items`, `prefixItems` and `additionalItems` that apply to no item.
+
+#### Missing output units or annotations in `evaluate`
+
+- For `uniqueItems: false`.
+- For an unknown `format` when formats are validated.
+- For numbers with a registered number format when formats are not validated.
+- For `contentEncoding` and `contentMediaType` in Draft 7.
+- For keywords that the draft or the vocabularies in use do not define.
+
+#### Canonicalization
+
 - `CanonicalSchema#satisfiability` answering `:example_not_found` instead of `:no` for a `$ref` to a recursive definition beside a `type` that the definition does not accept.
 - `JSONSchema.canonicalize` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
 - `JSONSchema::Canonical.find_always_valid` listing `additionalItems` in Draft 2020-12, which ignores it.
 - `JSONSchema.canonicalize` leaving a whole document unsimplified when merging a recursive definition takes it off its reference cycle.
-- Valid objects rejected when a `required` behind a `$ref` lists the same name twice.
-- Panic during validation for schemas with `unevaluatedProperties` and recursive references under `patternProperties`.
-- Wrong results and exponential validation time for recursive schemas on a `Hash` or `Array` that contains itself.
-- Process crash on Ruby 3.2 when a schema names an empty property, such as `""` in `dependencies` or `required`.
-- `dereference` output failing to build when a keyword that a circular `$ref` overrides in Draft 4, 6 or 7 refers to a schema that is only in another such keyword.
 - `JSONSchema.canonicalize` and `CanonicalSchema#intersect` output changing when canonicalized again, for unions of objects whose properties are `$ref`s.
-- Stack overflow during validation for schemas with `unevaluatedProperties` that refer back to themselves through `not` inside `if`.
-- `hostname` rejecting Punycode labels with an uppercase or mixed-case `xn--` prefix, such as `Xn--bcher-kva.example`, in Draft 7 and later.
-- Slow validation and high memory use for deeply nested schemas that each have `unevaluatedProperties` or `unevaluatedItems`.
-- `$comment` and `$vocabulary` reported as annotations by `evaluate`.
-- Wrong `evaluate` annotations for `items`, `prefixItems` and `additionalItems` that apply to no item.
-- Schemas with a non-string in a `required` of two names behind a reference building without an error when `properties` is also present.
-- Built-in `properties` and `patternProperties` applied beside `additionalProperties` when a custom keyword replaces them.
-- `$ref` failing to resolve when the base URI has a fragment.
-- `hostname` accepting Punycode labels that decode to a label with `--` in the 3rd and 4th positions, such as `xn--aa---o47jg78q`, in Draft 7 and later.
-- Exponential validation time for nested arrays and objects when the schema of each level has `unevaluatedProperties` or `unevaluatedItems`.
 - Panic in `CanonicalSchema#covers` for some schemas with nested `not` and `$ref`s.
-- `$ref` failing to resolve a JSON Pointer whose leading `/` is percent-encoded as `%2F`.
-- Exponential validation time for nested schemas that each check the same value with `unevaluatedProperties` or `unevaluatedItems`.
-- Exponential validation time for schemas where many `$ref`s lead to the same definition.
 
 #### `JSONSchema.canonicalize` keeping a document `Raw`
 
@@ -74,14 +110,6 @@
 - For a schema that refers to itself under many properties.
 - For `patternProperties` whose patterns match different keys.
 - For a `$ref` combined with other keywords in a recursive schema.
-
-#### Missing output units or annotations in `evaluate`
-
-- For `uniqueItems: false`.
-- For an unknown `format` when formats are validated.
-- For numbers with a registered number format when formats are not validated.
-- For `contentEncoding` and `contentMediaType` in Draft 7.
-- For keywords that the draft or the vocabularies in use do not define.
 
 ## [0.68.0] - 2026-12-27
 
