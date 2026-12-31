@@ -1,89 +1,32 @@
 use crate::{
     compiler,
     error::ValidationError,
-    keywords::{
-        helpers::invalid_value, BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult,
-        NoValidator,
-    },
-    numeric,
+    keywords::{helpers::invalid_value, BuiltinKeyword, CompiledKeyword, KeywordResult},
     paths::{KeywordLocation, LazyLocation, RefTracker},
     validator::{Validate, ValidationContext},
     Json, Node,
 };
 use jsonschema_graph::keyword_value;
-#[cfg(feature = "arbitrary-precision")]
-use jsonschema_value::JsonNumber;
+use jsonschema_value::numeric::Divisor;
 use serde_json::{Map, Value};
 
+#[cfg(feature = "arbitrary-precision")]
+type Reported = Value;
 #[cfg(not(feature = "arbitrary-precision"))]
-const MAX_SAFE_INTEGER: u64 = 1 << 53;
+type Reported = f64;
 
-/// A fractional divisor. With `arbitrary-precision` the division is exact instead.
-#[cfg(not(feature = "arbitrary-precision"))]
-pub(crate) struct MultipleOfFloatValidator {
-    multiple_of: f64,
+pub(crate) struct MultipleOfValidator {
+    divisor: Divisor,
+    /// The divisor as `ValidationErrorKind::MultipleOf` reports it.
+    reported: Reported,
     location: KeywordLocation,
 }
 
-#[cfg(not(feature = "arbitrary-precision"))]
-impl MultipleOfFloatValidator {
-    #[inline]
-    pub(crate) fn compile<'a, F: Json>(
-        multiple_of: f64,
-        location: KeywordLocation,
-    ) -> CompilationResult<'a, F> {
-        Ok(Box::new(MultipleOfFloatValidator {
-            multiple_of,
-            location,
-        }))
-    }
-}
-
-#[cfg(not(feature = "arbitrary-precision"))]
-impl<F: Json> Validate<F> for MultipleOfFloatValidator {
-    fn is_valid(&self, instance: &F::Node<'_>, _ctx: &mut ValidationContext) -> bool {
-        if let Some(item) = instance.as_number() {
-            numeric::is_multiple_of_float(&item, self.multiple_of)
-        } else {
-            true
-        }
-    }
-
-    fn validate<'i>(
-        &self,
-        instance: &F::Node<'i>,
-        location: &LazyLocation,
-        tracker: Option<&RefTracker>,
-        ctx: &mut ValidationContext,
-    ) -> Result<(), ValidationError<'i>> {
-        if !Validate::<F>::is_valid(self, instance, ctx) {
-            return Err(ValidationError::multiple_of(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
-                location.into(),
-                instance.lazy_value(),
-                self.multiple_of,
-            ));
-        }
-        Ok(())
-    }
-}
-
-/// A whole divisor past `2^53`, which `f64` cannot hold exactly.
-#[cfg(not(feature = "arbitrary-precision"))]
-pub(crate) struct MultipleOfWholeValidator {
-    multiple_of: u64,
-    // The divisor as `ValidationErrorKind::MultipleOf` reports it.
-    reported: f64,
-    location: KeywordLocation,
-}
-
-#[cfg(not(feature = "arbitrary-precision"))]
-impl<F: Json> Validate<F> for MultipleOfWholeValidator {
+impl<F: Json> Validate<F> for MultipleOfValidator {
     fn is_valid(&self, instance: &F::Node<'_>, _ctx: &mut ValidationContext) -> bool {
         instance
             .as_number()
-            .is_none_or(|item| numeric::is_multiple_of_whole(&item, self.multiple_of))
+            .is_none_or(|item| self.divisor.divides(&item))
     }
 
     fn validate<'i>(
@@ -94,261 +37,13 @@ impl<F: Json> Validate<F> for MultipleOfWholeValidator {
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if !Validate::<F>::is_valid(self, instance, ctx) {
+            #[allow(clippy::clone_on_copy)]
             return Err(ValidationError::multiple_of(
                 self.location.clone(),
                 crate::paths::capture_evaluation_path(tracker, &self.location),
                 location.into(),
                 instance.lazy_value(),
-                self.reported,
-            ));
-        }
-        Ok(())
-    }
-}
-
-pub(crate) struct MultipleOfIntegerValidator {
-    multiple_of: f64,
-    #[cfg(feature = "arbitrary-precision")]
-    original_value: serde_json::Number,
-    location: KeywordLocation,
-}
-
-impl MultipleOfIntegerValidator {
-    #[inline]
-    pub(crate) fn compile<'a, F: Json>(
-        multiple_of: f64,
-        #[cfg(feature = "arbitrary-precision")] original_value: &serde_json::Number,
-        location: KeywordLocation,
-    ) -> CompilationResult<'a, F> {
-        Ok(Box::new(MultipleOfIntegerValidator {
-            multiple_of,
-            #[cfg(feature = "arbitrary-precision")]
-            original_value: original_value.clone(),
-            location,
-        }))
-    }
-}
-
-impl<F: Json> Validate<F> for MultipleOfIntegerValidator {
-    fn is_valid(&self, instance: &F::Node<'_>, _ctx: &mut ValidationContext) -> bool {
-        if let Some(item) = instance.as_number() {
-            numeric::is_multiple_of_integer(&item, self.multiple_of)
-        } else {
-            true
-        }
-    }
-
-    fn validate<'i>(
-        &self,
-        instance: &F::Node<'i>,
-        location: &LazyLocation,
-        tracker: Option<&RefTracker>,
-        ctx: &mut ValidationContext,
-    ) -> Result<(), ValidationError<'i>> {
-        if !Validate::<F>::is_valid(self, instance, ctx) {
-            #[cfg(feature = "arbitrary-precision")]
-            {
-                return Err(ValidationError::multiple_of(
-                    self.location.clone(),
-                    crate::paths::capture_evaluation_path(tracker, &self.location),
-                    location.into(),
-                    instance.lazy_value(),
-                    Value::Number(self.original_value.clone()),
-                ));
-            }
-            #[cfg(not(feature = "arbitrary-precision"))]
-            {
-                return Err(ValidationError::multiple_of(
-                    self.location.clone(),
-                    crate::paths::capture_evaluation_path(tracker, &self.location),
-                    location.into(),
-                    instance.lazy_value(),
-                    self.multiple_of,
-                ));
-            }
-        }
-        Ok(())
-    }
-}
-
-#[cfg(feature = "arbitrary-precision")]
-pub(crate) struct MultipleOfBigIntValidator {
-    multiple_of: num_bigint::BigInt,
-    original_value: serde_json::Number,
-    location: KeywordLocation,
-}
-
-#[cfg(feature = "arbitrary-precision")]
-impl MultipleOfBigIntValidator {
-    #[inline]
-    pub(crate) fn compile<'a, F: Json>(
-        multiple_of: num_bigint::BigInt,
-        original_value: &serde_json::Number,
-        location: KeywordLocation,
-    ) -> CompilationResult<'a, F> {
-        Ok(Box::new(MultipleOfBigIntValidator {
-            multiple_of,
-            original_value: original_value.clone(),
-            location,
-        }))
-    }
-}
-
-#[cfg(feature = "arbitrary-precision")]
-impl<F: Json> Validate<F> for MultipleOfBigIntValidator {
-    fn is_valid(&self, instance: &F::Node<'_>, _ctx: &mut ValidationContext) -> bool {
-        use num_bigint::BigInt;
-        if let Some(item) = instance.as_number() {
-            if let Some(instance) = numeric::bignum::past_digit_budget(&item.as_str()) {
-                return instance
-                    .is_multiple_of(&numeric::bignum::Decimal::of_integer(&self.multiple_of));
-            }
-            if let Some(instance_bigint) = numeric::bignum::try_parse_bigint(&item.to_number()) {
-                numeric::bignum::is_multiple_of_bigint(&instance_bigint, &self.multiple_of)
-            } else if let Some(v) = item.as_u64() {
-                let v_bigint = BigInt::from(v);
-                numeric::bignum::is_multiple_of_bigint(&v_bigint, &self.multiple_of)
-            } else if let Some(v) = item.as_i64() {
-                let v_bigint = BigInt::from(v);
-                numeric::bignum::is_multiple_of_bigint(&v_bigint, &self.multiple_of)
-            } else {
-                // Any other number has a fractional part, so no integer divides it.
-                false
-            }
-        } else {
-            true
-        }
-    }
-
-    fn validate<'i>(
-        &self,
-        instance: &F::Node<'i>,
-        location: &LazyLocation,
-        tracker: Option<&RefTracker>,
-        ctx: &mut ValidationContext,
-    ) -> Result<(), ValidationError<'i>> {
-        if !Validate::<F>::is_valid(self, instance, ctx) {
-            return Err(ValidationError::multiple_of(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
-                location.into(),
-                instance.lazy_value(),
-                Value::Number(self.original_value.clone()),
-            ));
-        }
-        Ok(())
-    }
-}
-
-#[cfg(feature = "arbitrary-precision")]
-pub(crate) struct MultipleOfBigFracValidator {
-    multiple_of: fraction::BigFraction,
-    original_value: serde_json::Number,
-    location: KeywordLocation,
-}
-
-#[cfg(feature = "arbitrary-precision")]
-impl MultipleOfBigFracValidator {
-    #[inline]
-    pub(crate) fn compile<'a, F: Json>(
-        multiple_of: fraction::BigFraction,
-        original_value: &serde_json::Number,
-        location: KeywordLocation,
-    ) -> CompilationResult<'a, F> {
-        Ok(Box::new(MultipleOfBigFracValidator {
-            multiple_of,
-            original_value: original_value.clone(),
-            location,
-        }))
-    }
-}
-
-#[cfg(feature = "arbitrary-precision")]
-impl<F: Json> Validate<F> for MultipleOfBigFracValidator {
-    fn is_valid(&self, instance: &F::Node<'_>, _ctx: &mut ValidationContext) -> bool {
-        use num_traits::ToPrimitive;
-        if let Some(item) = instance.as_number() {
-            if let Some(instance) = numeric::bignum::past_digit_budget(&item.as_str()) {
-                if let Some(multiple) = numeric::bignum::Decimal::of_fraction(&self.multiple_of) {
-                    return instance.is_multiple_of(&multiple);
-                }
-            }
-            // Try to parse instance as BigFraction for exact precision
-            if let Some(instance_bigfrac) =
-                numeric::bignum::try_parse_bigfraction(&item.to_number())
-            {
-                numeric::bignum::is_multiple_of_bigfrac(&instance_bigfrac, &self.multiple_of)
-            } else if let Some(instance_bigint) =
-                numeric::bignum::try_parse_bigint(&item.to_number())
-            {
-                let value_frac = numeric::bignum::whole(instance_bigint);
-                numeric::bignum::is_multiple_of_bigfrac(&value_frac, &self.multiple_of)
-            } else if let Some(v) = item.as_u64() {
-                let v_frac = fraction::BigFraction::from(v);
-                numeric::bignum::is_multiple_of_bigfrac(&v_frac, &self.multiple_of)
-            } else if let Some(v) = item.as_i64() {
-                let v_frac = fraction::BigFraction::from(v);
-                numeric::bignum::is_multiple_of_bigfrac(&v_frac, &self.multiple_of)
-            } else {
-                // Fall back to the regular float-based validation since precision is already lost
-                let multiple_f64 = self.multiple_of.to_f64().unwrap_or(f64::INFINITY);
-                numeric::is_multiple_of_float(&item, multiple_f64)
-            }
-        } else {
-            true
-        }
-    }
-
-    fn validate<'i>(
-        &self,
-        instance: &F::Node<'i>,
-        location: &LazyLocation,
-        tracker: Option<&RefTracker>,
-        ctx: &mut ValidationContext,
-    ) -> Result<(), ValidationError<'i>> {
-        if !Validate::<F>::is_valid(self, instance, ctx) {
-            return Err(ValidationError::multiple_of(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
-                location.into(),
-                instance.lazy_value(),
-                Value::Number(self.original_value.clone()),
-            ));
-        }
-        Ok(())
-    }
-}
-
-/// A divisor with more digits than exact arithmetic takes on.
-#[cfg(feature = "arbitrary-precision")]
-pub(crate) struct MultipleOfDecimalValidator {
-    multiple_of: numeric::bignum::Decimal,
-    original_value: serde_json::Number,
-    location: KeywordLocation,
-}
-
-#[cfg(feature = "arbitrary-precision")]
-impl<F: Json> Validate<F> for MultipleOfDecimalValidator {
-    fn is_valid(&self, instance: &F::Node<'_>, _ctx: &mut ValidationContext) -> bool {
-        instance.as_number().is_none_or(|item| {
-            numeric::bignum::Decimal::parse(&item.as_str()).is_multiple_of(&self.multiple_of)
-        })
-    }
-
-    fn validate<'i>(
-        &self,
-        instance: &F::Node<'i>,
-        location: &LazyLocation,
-        tracker: Option<&RefTracker>,
-        ctx: &mut ValidationContext,
-    ) -> Result<(), ValidationError<'i>> {
-        if !Validate::<F>::is_valid(self, instance, ctx) {
-            return Err(ValidationError::multiple_of(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
-                location.into(),
-                instance.lazy_value(),
-                Value::Number(self.original_value.clone()),
+                self.reported.clone(),
             ));
         }
         Ok(())
@@ -363,58 +58,15 @@ pub(crate) fn compile<'a, F: Json>(
 ) -> KeywordResult<'a, F> {
     let multiple_of = keyword_value::number("multipleOf", schema)
         .map_err(|error| invalid_value(ctx, "multipleOf", error))?;
-    let location = ctx.keyword_location(BuiltinKeyword::MultipleOf);
-
     #[cfg(feature = "arbitrary-precision")]
-    {
-        if let Some(decimal) = numeric::bignum::past_digit_budget(multiple_of.as_str()) {
-            return Ok(CompiledKeyword::Check(Box::new(
-                MultipleOfDecimalValidator {
-                    multiple_of: decimal,
-                    original_value: multiple_of.clone(),
-                    location,
-                },
-            )));
-        }
-        // Try BigInt first for large integers
-        if let Some(bigint_multiple) = numeric::bignum::try_parse_bigint(multiple_of) {
-            return MultipleOfBigIntValidator::compile(bigint_multiple, multiple_of, location)
-                .map(CompiledKeyword::Check);
-        }
-        // Then try BigFraction for exact decimal precision
-        if let Some(bigfrac_multiple) = numeric::bignum::try_parse_bigfraction(multiple_of) {
-            return MultipleOfBigFracValidator::compile(bigfrac_multiple, multiple_of, location)
-                .map(CompiledKeyword::Check);
-        }
-    }
-
-    // A number with no `f64` form that no exact validator took
-    let Some(f64_value) = multiple_of.as_f64() else {
-        return Ok(NoValidator::Ignored.into());
-    };
-    #[cfg(feature = "arbitrary-precision")]
-    {
-        // The exact validators take every fraction, so the divisor is a whole number.
-        MultipleOfIntegerValidator::compile(f64_value, multiple_of, location)
-            .map(CompiledKeyword::Check)
-    }
+    let reported = schema.clone();
     #[cfg(not(feature = "arbitrary-precision"))]
-    {
-        if let Some(multiple_of) = multiple_of
-            .as_u64()
-            .filter(|value| *value > MAX_SAFE_INTEGER)
-        {
-            Ok(CompiledKeyword::Check(Box::new(MultipleOfWholeValidator {
-                multiple_of,
-                reported: f64_value,
-                location,
-            })))
-        } else if f64_value.fract() == 0. {
-            MultipleOfIntegerValidator::compile(f64_value, location).map(CompiledKeyword::Check)
-        } else {
-            MultipleOfFloatValidator::compile(f64_value, location).map(CompiledKeyword::Check)
-        }
-    }
+    let reported = multiple_of.as_f64().unwrap_or(f64::INFINITY);
+    Ok(CompiledKeyword::Check(Box::new(MultipleOfValidator {
+        divisor: Divisor::new(multiple_of).expect("a positive number"),
+        reported,
+        location: ctx.keyword_location(BuiltinKeyword::MultipleOf),
+    })))
 }
 
 #[cfg(test)]
@@ -437,6 +89,9 @@ mod tests {
     #[test_case(&json!({"multipleOf": 0.02}), &json!(1.02))]
     #[test_case(&json!({"multipleOf": 1e-16}), &json!(1e-15))]
     #[test_case(&json!({"multipleOf": 0.5}), &json!(-6))]
+    #[test_case(&json!({"multipleOf": 3180.5}), &json!(4_503_599_627_370_495.5))]
+    #[test_case(&json!({"multipleOf": 2.5}), &json!(-7.5))]
+    #[test_case(&json!({"multipleOf": 2}), &json!(-4.0))]
     fn multiple_of_is_valid(schema: &Value, instance: &Value) {
         tests_util::is_valid(schema, instance);
     }
@@ -467,7 +122,7 @@ mod tests {
         tests_util::assert_validity(schema, instance, expected);
     }
 
-    // Integers stay exact, whichever arithmetic the divisor compiles to.
+    // Integers stay exact, whatever the divisor is written as.
     #[test_case(r#"{"multipleOf": 9007199254740993}"#, "9007199254740993", true; "divisor past 2^53 divides itself")]
     #[test_case(r#"{"multipleOf": 9007199254740993}"#, "9007199254740992", false; "divisor past 2^53 does not divide its neighbour")]
     #[test_case(r#"{"multipleOf": 18446744073709551615}"#, "18446744073709551614", false; "u64 max divisor does not divide its neighbour")]
@@ -489,6 +144,8 @@ mod tests {
     #[test_case(&json!({"multipleOf": 4_611_686_018_427_387_904_f64}), &json!(9_223_372_036_854_775_808_f64), true; "whole float divisor over a float multiple")]
     #[test_case(&json!({"multipleOf": 9_007_199_254_740_993_u64}), &json!(36_028_797_018_963_968_f64), false; "divisor past 2^53 over a whole float")]
     #[test_case(&json!({"multipleOf": 1e300}), &json!(0), true; "whole float divisor past u128 over zero")]
+    #[test_case(&json!({"multipleOf": 2.5}), &json!(18_446_744_073_709_551_616_f64), true; "fractional divisor over a whole float")]
+    #[test_case(&json!({"multipleOf": 2.5}), &json!(1e22), true; "fractional divisor over a multiple held as a float")]
     fn multiple_of_whole_floats_past_2_53(schema: &Value, instance: &Value, expected: bool) {
         tests_util::assert_validity(schema, instance, expected);
     }
@@ -697,7 +354,8 @@ mod tests {
         #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "-1e1000001", true; "bigint divisor past digit budget -1e1000001")]
         #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "1.5e1000002", true; "bigint divisor past digit budget 1.5e1000002")]
         #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "1e-1000001", false; "bigint divisor past digit budget 1e-1000001")]
-        // Test non-number instances with BigInt/BigFrac validators (via JSON parsing)
+        #[test_case(r#"{"multipleOf": 655143123896958548097609456613}"#, "5939697690402418063045485975006998178967386169850461991", true; "multiple of a long divisor")]
+        #[test_case(r#"{"multipleOf": 655143123896958548097609456613}"#, "5939697690402418063045485975006998178967386169850461992", false; "one past a multiple of a long divisor")]
         #[test_case(r#"{"multipleOf": 18446744073709551616}"#, r#""string""#, true; "bigint string")]
         #[test_case(r#"{"multipleOf": 0.1}"#, r"true", true; "bigfrac bool")]
         #[test_case(r#"{"minimum": 18446744073709551616}"#, r"[]", true; "bigint min array")]
@@ -726,6 +384,7 @@ mod tests {
         #[test_case("2", 200, 3, false; "2 followed by 200 zeros not multiple of 3")]
         #[test_case("1", 100, 3, false; "1 followed by 100 zeros not multiple of 3")]
         #[test_case("3", 400, 7, false; "3 followed by 400 zeros not multiple of 7")]
+        #[test_case("2", 100, 2, true; "huge bigint is multiple")]
         fn generated_huge_numbers(prefix: &str, zeros: usize, divisor: u64, expected: bool) {
             let schema_json = format!(r#"{{"multipleOf": {divisor}}}"#);
             let schema = parse_json(&schema_json);
@@ -734,8 +393,6 @@ mod tests {
             tests_util::assert_validity(&schema, &instance, expected);
         }
 
-        // Test non-number instances with MultipleOfFloatValidator
-        // Use serde_json::json! macro to avoid arbitrary-precision parsing
         #[test_case(&serde_json::json!({"multipleOf": 2.5}), &serde_json::json!("string"); "float string")]
         #[test_case(&serde_json::json!({"multipleOf": 2.5}), &serde_json::json!(true); "float bool")]
         #[test_case(&serde_json::json!({"multipleOf": 2.5}), &serde_json::json!([]); "float array")]
@@ -756,7 +413,7 @@ mod tests {
 
         #[test]
         fn large_u64_divisor_beyond_i64_max() {
-            // 10^19 is past `i64::MAX` but fits `u64`; `MultipleOfBigIntValidator` keeps it exact
+            // 10^19 is past `i64::MAX` but fits `u64`
             let schema = parse_json(r#"{"multipleOf": 10000000000000000000}"#);
 
             // 10^320 is a valid multiple of 10^19 (it's 10^19 * 10^301)
@@ -789,12 +446,12 @@ mod tests {
             let schema_json = format!(r#"{{"multipleOf": {divisor}}}"#);
             let schema = parse_json(&schema_json);
 
-            // Valid: 2^64 * 10^400 - parseable as BigFraction
+            // Valid: 2^64 * 10^400
             let huge = divisor.to_string() + &"0".repeat(400) + ".0";
             let instance = parse_json(&huge);
             tests_util::is_valid(&schema, &instance);
 
-            // Invalid: all 1s - parseable as BigFraction but not a multiple
+            // Invalid: all 1s - not a multiple
             let huge_non_multiple = "1".repeat(400) + ".0";
             let instance = parse_json(&huge_non_multiple);
             tests_util::is_not_valid(&schema, &instance);
@@ -826,12 +483,12 @@ mod tests {
         const HUGE_NEGATIVE: &str = "-99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999.5";
     }
 
-    #[test]
-    fn malformed() {
-        tests_util::assert_compile_error(
-            &json!({"multipleOf": "a"}),
-            "\"a\" is not of type \"number\"",
-            "/multipleOf",
-        );
+    #[test_case(&json!({"multipleOf": "a"}), "\"a\" is not of type \"number\""; "string")]
+    #[test_case(&json!({"multipleOf": 0}), "0 is less than or equal to the minimum of 0"; "zero")]
+    #[test_case(&json!({"multipleOf": 0.0}), "0.0 is less than or equal to the minimum of 0"; "zero fraction")]
+    #[test_case(&json!({"multipleOf": -2}), "-2 is less than or equal to the minimum of 0"; "negative integer")]
+    #[test_case(&json!({"multipleOf": -0.5}), "-0.5 is less than or equal to the minimum of 0"; "negative fraction")]
+    fn malformed(schema: &Value, message: &str) {
+        tests_util::assert_compile_error(schema, message, "/multipleOf");
     }
 }

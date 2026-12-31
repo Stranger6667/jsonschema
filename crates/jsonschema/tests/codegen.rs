@@ -682,6 +682,37 @@ fn test_large_subschemas_match_runtime(instance: serde_json::Value) {
     );
 }
 
+const NUMBERS_PAST_FLOAT: &str = r#"{"properties":{"bound":{"maximum":9007199254740993.0,"default":[null,true,"a",9007199254740993.0,0.5]},"multiple":{"multipleOf":9007199254740993.0},"enum":{"enum":[9007199254740992.0,9007199254740993.0,9007199254740992.75]},"const":{"const":{"a":"1.0","b":4503599627370496.5}}}}"#;
+
+#[jsonschema::validator(
+    schema = r#"{"properties":{"bound":{"maximum":9007199254740993.0,"default":[null,true,"a",9007199254740993.0,0.5]},"multiple":{"multipleOf":9007199254740993.0},"enum":{"enum":[9007199254740992.0,9007199254740993.0,9007199254740992.75]},"const":{"const":{"a":"1.0","b":4503599627370496.5}}}}"#
+)]
+struct NumbersPastFloatValidator;
+
+#[test_case(r#"{"bound":9007199254740993.0,"multiple":9007199254740993.0,"enum":9007199254740992.75,"const":{"a":"1.0","b":4503599627370496.5}}"# ; "own numbers")]
+#[test_case(r#"{"bound":9007199254740992,"multiple":9007199254740992,"enum":9007199254740992,"const":{"a":"1.0","b":4503599627370496}}"# ; "nearest floats")]
+#[test_case(r#"{"bound":9007199254740995,"multiple":0.5,"enum":0.5,"const":4503599627370496.5}"# ; "other numbers")]
+fn test_numbers_past_float_match_runtime(instance: &str) {
+    let schema: serde_json::Value = serde_json::from_str(NUMBERS_PAST_FLOAT).expect("valid JSON");
+    let instance: serde_json::Value = serde_json::from_str(instance).expect("valid JSON");
+    let runtime = jsonschema::validator_for(&schema).expect("valid schema");
+    assert_validate_parity(
+        NumbersPastFloatValidator::is_valid(&instance),
+        NumbersPastFloatValidator::validate(&instance),
+        &runtime,
+        &instance,
+    );
+    assert_iter_errors_parity(
+        NumbersPastFloatValidator::iter_errors(&instance),
+        &runtime,
+        &instance,
+    );
+    assert_eq!(
+        evaluation_outputs(&NumbersPastFloatValidator::evaluate(&instance)),
+        evaluation_outputs(&runtime.evaluate(&instance)),
+    );
+}
+
 const MASKED: &str = r#"{"properties":{"type":{"type":"integer"},"length":{"minLength":10},"contains":{"contains":{"type":"integer"}},"one_of":{"oneOf":[{},{}]},"false":false},"additionalProperties":false}"#;
 
 #[jsonschema::validator(
@@ -5657,6 +5688,17 @@ fn test_one_of_int_discriminator_matches_runtime(instance: serde_json::Value) {
     assert_eq!(
         OneOfIntDiscriminatorValidator::validate(&instance).is_ok(),
         expected
+    );
+}
+
+#[cfg(feature = "arbitrary-precision")]
+#[test_case(r#"{"tag": 1.00000000000000000000001, "a": "x"}"# ; "just_above")]
+#[test_case(r#"{"tag": 0.99999999999999999999999, "a": "x"}"# ; "just_below")]
+#[test_case(r#"{"tag": 10e-1, "a": "x"}"# ; "equal_with_exponent")]
+#[test_case(r#"{"tag": 1e400, "a": "x"}"# ; "past_f64")]
+fn test_one_of_int_discriminator_reads_all_digits(instance: &str) {
+    test_one_of_int_discriminator_matches_runtime(
+        serde_json::from_str(instance).expect("valid JSON"),
     );
 }
 

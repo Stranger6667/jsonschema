@@ -5,3 +5,11 @@ error: -1 is less than the minimum of 0
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = note: this error originates in the attribute macro `jsonschema::validator` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: 1.00000000000000000000001 is not of type "integer"
+ --> tests/ui/invalid_max_length_value.rs:4:1
+  |
+4 | #[jsonschema::validator(schema = r#"{"maxLength": 1.00000000000000000000001}"#)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the attribute macro `jsonschema::validator` (in Nightly builds, run with -Z macro-backtrace for more info)

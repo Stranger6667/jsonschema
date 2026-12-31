@@ -3,7 +3,7 @@ mod tests {
     use jsonschema::json::Node;
     use proc_macro2::TokenStream;
     use quote::quote;
-    use serde_json::Value;
+    use serde_json::{to_value, Value};
     use test_case::test_case;
 
     fn parse(text: &str) -> Value {
@@ -37,6 +37,22 @@ mod tests {
     #[test_case(r#"{"type": "integer"}"#, &format!("1{}", "0".repeat(400)), true)]
     #[test_case(r#"{"type": "integer"}"#, &format!("-1{}.000", "0".repeat(400)), true)]
     #[test_case(r#"{"type": "integer"}"#, &format!("1{}.5", "0".repeat(400)), false)]
+    #[test_case(r#"{"const": 1e400}"#, "1e400", true)]
+    #[test_case(r#"{"const": 1e400}"#, "1e401", false)]
+    #[test_case(r#"{"enum": [1, 1e400]}"#, "10e399", true)]
+    #[test_case(r#"{"minimum": 1e401}"#, "1e400", false)]
+    #[test_case(r#"{"exclusiveMaximum": 1e401}"#, "1e400", true)]
+    #[test_case(r#"{"exclusiveMaximum": 0.1}"#, "0.09999999999999999999999", true)]
+    #[test_case(r#"{"uniqueItems": true}"#, "[1e400, 10e399]", false)]
+    #[test_case(r#"{"uniqueItems": true}"#, "[1e400, 1e401]", true)]
+    #[test_case(r#"{"type": "integer"}"#, "1e400", true)]
+    #[test_case(r#"{"type": "integer"}"#, "4503599627370496.5", false)]
+    #[test_case(r#"{"multipleOf": 1e400}"#, "1", false)]
+    #[test_case(r#"{"multipleOf": 1e400}"#, "0", true)]
+    #[test_case(r#"{"multipleOf": 1e400}"#, "1e401", true)]
+    #[test_case(r#"{"multipleOf": 1e401}"#, "1e400", false)]
+    #[test_case(r#"{"multipleOf": 1e-400}"#, "3e-401", false)]
+    #[test_case(r#"{"multipleOf": 9007199254740993.0}"#, "9007199254740993.0", true)]
     fn number_past_f64(schema: &str, instance: &str, expected: bool) {
         let validator = jsonschema::validator_for(&parse(schema)).expect("valid schema");
         let instance = parse(instance);
@@ -44,6 +60,241 @@ mod tests {
         assert_eq!(validator.validate(&instance).is_ok(), expected);
         assert_eq!(validator.iter_errors(&instance).next().is_none(), expected);
         assert_eq!(validator.evaluate(&instance).flag().valid, expected);
+    }
+
+    #[test_case(r#"{"const": -9223372036854775809}"#, "-9223372036854775809", true)]
+    #[test_case(r#"{"const": -9223372036854775809}"#, "-9223372036854775808", false)]
+    #[test_case(r#"{"const": 9007199254740993.0}"#, "9007199254740992", false)]
+    #[test_case(r#"{"const": 1e2}"#, "100", true)]
+    #[test_case(
+        r#"{"enum": [1e20, 100000000000000000001]}"#,
+        "100000000000000000001",
+        true
+    )]
+    #[test_case(r#"{"enum": [10e399, 1e400]}"#, "1e400", true)]
+    #[test_case(r#"{"minimum": -9223372036854775809}"#, "-9223372036854775809", true)]
+    #[test_case(
+        r#"{"type": "integer", "minimum": -9223372036854775809}"#,
+        "-9223372036854775809",
+        true
+    )]
+    #[test_case(
+        r#"{"type": "integer", "minimum": 9007199254740992.5}"#,
+        "9007199254740992",
+        false
+    )]
+    #[test_case(
+        r#"{"type": "integer", "minimum": 9007199254740992.5}"#,
+        "9007199254740993",
+        true
+    )]
+    #[test_case(
+        r#"{"type": "integer", "maximum": 9007199254740993.5}"#,
+        "9007199254740994",
+        false
+    )]
+    #[test_case(
+        r#"{"type": "integer", "maximum": 9007199254740993.5}"#,
+        "9007199254740993",
+        true
+    )]
+    #[test_case(
+        r#"{"type": "integer", "minimum": -9007199254740993.5}"#,
+        "-9007199254740994",
+        false
+    )]
+    #[test_case(
+        r#"{"type": "integer", "minimum": -9007199254740993.5}"#,
+        "-9007199254740993",
+        true
+    )]
+    #[test_case(
+        r#"{"type": "integer", "maximum": -9007199254740992.5}"#,
+        "-9007199254740992",
+        false
+    )]
+    #[test_case(
+        r#"{"type": "integer", "maximum": -9007199254740992.5}"#,
+        "-9007199254740993",
+        true
+    )]
+    #[test_case(
+        r#"{"allOf": [{"type": "integer", "minimum": 0}, {"const": 1e400}]}"#,
+        "1e400",
+        true
+    )]
+    #[test_case(
+        r#"{"allOf": [{"type": "integer", "maximum": 0}, {"const": 1e400}]}"#,
+        "1e400",
+        false
+    )]
+    #[test_case(r#"{"multipleOf": 1e-400}"#, "0.5", true)]
+    #[test_case(r#"{"multipleOf": 1e-400}"#, "1e-401", false)]
+    #[test_case(r#"{"multipleOf": 9007199254740992.5}"#, "9007199254740992.5", true)]
+    #[test_case(r#"{"multipleOf": 1e400}"#, "1e401", true)]
+    #[test_case(r#"{"multipleOf": 1e400}"#, "1", false)]
+    #[test_case(
+        r#"{"allOf": [{"const": 1e20}, {"const": 100000000000000000000}]}"#,
+        "1e20",
+        true
+    )]
+    #[test_case(r#"{"allOf": [{"const": 0.10}, {"const": 1e-1}]}"#, "0.1", true)]
+    #[test_case(
+        r#"{"allOf": [{"enum": [1e400, 2]}, {"const": 10e399}]}"#,
+        "1e400",
+        true
+    )]
+    #[test_case(r#"{"const": 1e1048577}"#, "10e1048576", true)]
+    #[test_case(r#"{"const": 1e1048577}"#, "1e1048578", false)]
+    #[test_case(r#"{"minLength": 9007199254740993.0}"#, r#""""#, false)]
+    fn canonical_form_accepts_the_same_numbers(schema: &str, instance: &str, expected: bool) {
+        let schema = parse(schema);
+        let canonical = jsonschema::canonicalize(&schema)
+            .expect("valid schema")
+            .to_json_schema();
+        for schema in [&schema, &canonical] {
+            let validator = jsonschema::validator_for(schema).expect("valid schema");
+            assert_eq!(validator.is_valid(&parse(instance)), expected, "{schema}");
+        }
+    }
+
+    #[jsonschema::validator(
+        schema = r#"{"oneOf": [{"type": "object", "required": ["tag"], "properties": {"tag": {"const": 1}}}, {"type": "object", "required": ["tag"], "properties": {"tag": {"const": 2}}}]}"#
+    )]
+    struct Tagged;
+
+    #[test_case(r#"{"tag": 1.0}"#, true)]
+    #[test_case(r#"{"tag": 1.00000000000000000000001}"#, false)]
+    fn generated_branch_choice_reads_the_digits(instance: &str, expected: bool) {
+        assert_eq!(Tagged::is_valid(&parse(instance)), expected);
+    }
+
+    #[jsonschema::validator(schema = r#"{"maximum": 1e20}"#)]
+    struct Maximum;
+
+    #[jsonschema::validator(schema = r#"{"exclusiveMaximum": 0.1}"#)]
+    struct ExclusiveMaximum;
+
+    #[jsonschema::validator(schema = r#"{"minimum": -1e20}"#)]
+    struct Minimum;
+
+    #[jsonschema::validator(schema = r#"{"exclusiveMinimum": 1.2345678901234567e19}"#)]
+    struct ExclusiveMinimum;
+
+    #[jsonschema::validator(schema = r#"{"maximum": 9007199254740993.0}"#)]
+    struct MaximumPastFloat;
+
+    #[jsonschema::validator(schema = r#"{"exclusiveMaximum": 18446744073709551616}"#)]
+    struct ExclusiveMaximumPastFloat;
+
+    #[jsonschema::validator(schema = r#"{"multipleOf": 0.1}"#)]
+    struct MultipleOf;
+
+    #[jsonschema::validator(schema = r#"{"multipleOf": 1e23}"#)]
+    struct MultipleOfInteger;
+
+    // The float holds 22734393525036408.
+    #[jsonschema::validator(schema = r#"{"multipleOf": 2.273439352503641e16}"#)]
+    struct MultipleOfPrinted;
+
+    #[jsonschema::validator(schema = r#"{"multipleOf": 9007199254740993.0}"#)]
+    struct MultipleOfPastFloat;
+
+    #[jsonschema::validator(schema = r#"{"const": [9007199254740993.0]}"#)]
+    struct Const;
+
+    #[jsonschema::validator(schema = r#"{"required": ["9007199254740993.0"]}"#)]
+    struct NumberInString;
+
+    #[jsonschema::validator(schema = r#"{"enum": [-0, -1e-400]}"#)]
+    struct NegativeZero;
+
+    // All but the first number have the same `f64`.
+    #[jsonschema::validator(
+        schema = r#"{"enum": [0.5, 9007199254740992.0, 9007199254740993.0, 9007199254740992.75]}"#
+    )]
+    struct Enum;
+
+    #[jsonschema::validator(
+        schema = r#"{"$ref": "other"}"#,
+        resources = {
+            "json-schema:///other" => { schema = r#"{"const": 9007199254740993.0}"# },
+        }
+    )]
+    struct Resource;
+
+    #[jsonschema::validator(path = "src/schema.json")]
+    struct File;
+
+    #[test_case(Maximum::is_valid, "100000000000000000001", false)]
+    #[test_case(Maximum::is_valid, "100000000000000000000", true)]
+    #[test_case(Maximum::is_valid, "1e400", false)]
+    #[test_case(ExclusiveMaximum::is_valid, "0.09999999999999999999999", true)]
+    #[test_case(ExclusiveMaximum::is_valid, "0.10", false)]
+    #[test_case(Minimum::is_valid, "-100000000000000000001", false)]
+    #[test_case(Minimum::is_valid, "-1e20", true)]
+    #[test_case(ExclusiveMinimum::is_valid, "12345678901234567001", true)]
+    #[test_case(ExclusiveMinimum::is_valid, "12345678901234567000", false)]
+    #[test_case(MaximumPastFloat::is_valid, "9007199254740993", true)]
+    #[test_case(MaximumPastFloat::is_valid, "9007199254740993.5", false)]
+    #[test_case(ExclusiveMaximumPastFloat::is_valid, "18446744073709551615", true)]
+    #[test_case(ExclusiveMaximumPastFloat::is_valid, "18446744073709551616", false)]
+    #[test_case(MultipleOf::is_valid, "1.00000000000000000000001", false)]
+    #[test_case(MultipleOf::is_valid, "0.30", true)]
+    #[test_case(MultipleOfInteger::is_valid, "99999999999999991611392", false)]
+    #[test_case(MultipleOfInteger::is_valid, "2e23", true)]
+    #[test_case(MultipleOfPrinted::is_valid, "22734393525036410", true)]
+    #[test_case(MultipleOfPrinted::is_valid, "22734393525036408", false)]
+    #[test_case(MultipleOfPastFloat::is_valid, "9007199254740992", false)]
+    #[test_case(MultipleOfPastFloat::is_valid, "18014398509481986", true)]
+    #[test_case(Const::is_valid, "[9007199254740992]", false)]
+    #[test_case(Const::is_valid, "[9007199254740993]", true)]
+    #[test_case(Enum::is_valid, "9007199254740992", true)]
+    #[test_case(Enum::is_valid, "9007199254740993", true)]
+    #[test_case(Enum::is_valid, "9007199254740992.75", true)]
+    #[test_case(Enum::is_valid, "9007199254740992.5", false)]
+    #[test_case(NumberInString::is_valid, r#"{"9007199254740993.0": 1}"#, true)]
+    #[test_case(NegativeZero::is_valid, "0", true)]
+    #[test_case(NegativeZero::is_valid, "-1e-400", true)]
+    #[test_case(NegativeZero::is_valid, "-2e-400", false)]
+    #[test_case(Resource::is_valid, "9007199254740992", false)]
+    #[test_case(Resource::is_valid, "9007199254740993", true)]
+    #[test_case(File::is_valid, "9007199254740992", false)]
+    #[test_case(File::is_valid, "9007199254740993", true)]
+    fn generated_code_reads_the_digits(
+        is_valid: fn(&Value) -> bool,
+        instance: &str,
+        expected: bool,
+    ) {
+        assert_eq!(is_valid(&parse(instance)), expected);
+    }
+
+    const ANNOTATED: &str = r#"{"title": "a \" 9007199254740993.0", "default": 9007199254740993.0, "examples": [9007199254740993]}"#;
+
+    #[jsonschema::validator(
+        schema = r#"{"title": "a \" 9007199254740993.0", "default": 9007199254740993.0, "examples": [9007199254740993]}"#
+    )]
+    struct Annotated;
+
+    #[test]
+    fn generated_evaluate_keeps_the_digits() {
+        let schema = parse(ANNOTATED);
+        let instance = parse("2");
+        let validator = jsonschema::validator_for(&schema).expect("valid schema");
+        assert_eq!(
+            to_value(Annotated::evaluate(&instance).list()).expect("output"),
+            to_value(validator.evaluate(&instance).list()).expect("output")
+        );
+    }
+
+    #[test_case("1.0", "1")]
+    #[test_case("-0.0", "0")]
+    #[test_case("1e2", "100")]
+    #[test_case("0.10", "0.1")]
+    #[test_case("-9223372036854775809", "-9223372036854775809")]
+    fn canonical_json_has_one_text_per_number(number: &str, expected: &str) {
+        let canonical = jsonschema::canonical::json::to_string(&parse(number));
+        assert_eq!(canonical.expect("valid JSON"), expected);
     }
 
     #[test_case(

@@ -1,4 +1,6 @@
 //! A non-negative count bound on a string, array, or object size.
+#[cfg(not(feature = "arbitrary-precision"))]
+use jsonschema_value::numeric::to_u64;
 #[cfg(feature = "arbitrary-precision")]
 use num_bigint::BigInt;
 
@@ -70,10 +72,7 @@ impl BoundCardinality {
     pub(crate) fn from_number(number: &serde_json::Number) -> Option<Self> {
         #[cfg(not(feature = "arbitrary-precision"))]
         {
-            number
-                .as_u64()
-                .or_else(|| crate::canonical::json::integer_valued_u64(number.as_f64()?))
-                .map(Self)
+            to_u64(number).map(Self)
         }
         #[cfg(feature = "arbitrary-precision")]
         {

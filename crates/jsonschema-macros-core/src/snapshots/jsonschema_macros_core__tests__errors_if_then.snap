@@ -23,7 +23,7 @@ if match instance {
                             return true;
                         }
                     }
-                    if !(__num::is_multiple_of_integer(n, 3f64)) {
+                    if !(__num::is_multiple_of_whole(n, 3u64)) {
                         if __errors
                             .push(
                                 __err::multiple_of(

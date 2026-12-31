@@ -9,7 +9,7 @@ repository.workspace = true
 license.workspace = true
 
 [features]
-arbitrary-precision = ["serde_json/arbitrary_precision", "jsonschema-graph/arbitrary-precision"]
+arbitrary-precision = ["serde_json/arbitrary_precision"]
 float-roundtrip = ["serde_json/float_roundtrip"]
 bench = []
 

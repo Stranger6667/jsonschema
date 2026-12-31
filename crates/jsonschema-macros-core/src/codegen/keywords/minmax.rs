@@ -2,6 +2,8 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use serde_json::Number;
 
+use crate::written_numbers::WrittenNumbers;
+
 #[derive(Clone, Copy)]
 pub(crate) enum ComparisonOp {
     Lt,
@@ -10,40 +12,28 @@ pub(crate) enum ComparisonOp {
     Gte,
 }
 
-pub(crate) fn generate_numeric_check(op: ComparisonOp, number: &Number) -> TokenStream {
-    #[cfg(feature = "arbitrary-precision")]
-    if number.as_u64().is_none() && number.as_i64().is_none() {
-        let op_tag: u8 = match op {
-            ComparisonOp::Lt => 0,
-            ComparisonOp::Lte => 1,
-            ComparisonOp::Gt => 2,
-            ComparisonOp::Gte => 3,
-        };
-        let limit_literal = number.to_string();
-        return quote! {
-            __num::check_compiled_bound(
-                n,
-                #op_tag,
-                #limit_literal
-            )
-        };
-    }
-
-    let cmp_fn = match op {
-        ComparisonOp::Lt => quote! { lt },
-        ComparisonOp::Lte => quote! { le },
-        ComparisonOp::Gt => quote! { gt },
-        ComparisonOp::Gte => quote! { ge },
+pub(crate) fn generate_numeric_check(
+    numbers: &WrittenNumbers,
+    op: ComparisonOp,
+    number: &Number,
+) -> TokenStream {
+    let (compare, op) = match op {
+        ComparisonOp::Lt => (quote! { lt }, quote! { Lt }),
+        ComparisonOp::Lte => (quote! { le }, quote! { Lte }),
+        ComparisonOp::Gt => (quote! { gt }, quote! { Gt }),
+        ComparisonOp::Gte => (quote! { ge }, quote! { Gte }),
     };
-
     if let Some(unsigned) = number.as_u64() {
-        quote! { __num::#cmp_fn(n, #unsigned) }
+        quote! { __num::#compare(n, #unsigned) }
     } else if let Some(signed) = number.as_i64() {
-        quote! { __num::#cmp_fn(n, #signed) }
+        quote! { __num::#compare(n, #signed) }
     } else {
-        let float = number
-            .as_f64()
-            .expect("JSON number is representable as u64, i64, or f64");
-        quote! { __num::#cmp_fn(n, #float) }
+        let digits = numbers.text(number);
+        let limit = match numbers.float(number) {
+            Some(float) => quote! { #float },
+            None if digits.starts_with('-') => quote! { f64::NEG_INFINITY },
+            None => quote! { f64::INFINITY },
+        };
+        quote! { __num::check_written_bound(n, __num::BoundOp::#op, #limit, #digits) }
     }
 }

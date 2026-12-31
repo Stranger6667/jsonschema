@@ -167,6 +167,7 @@ mod tests {
     #[test_case(r#"{"type": "integer"}"#, "1e0", false; "zero exponent is not an integer in draft4")]
     #[test_case(r#"{"type": "integer"}"#, "-1e2", false; "negative exponent notation is not an integer in draft4")]
     #[test_case(r#"{"type": "integer"}"#, "1e16", false; "exponent past the f64 fixed-notation cutoff is not an integer in draft4")]
+    #[test_case(r#"{"type": "integer"}"#, "1e19", false; "exponent below 2^64 is not an integer in draft4")]
     #[test_case(r#"{"type": "integer"}"#, "1.0e2", false; "fraction and exponent together is not an integer in draft4")]
     fn integer_type_validation_draft4(schema_json: &str, instance_json: &str, expected: bool) {
         let schema = parse_json(schema_json);

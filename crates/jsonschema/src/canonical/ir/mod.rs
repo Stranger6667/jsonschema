@@ -5,10 +5,15 @@ use std::{
     sync::Arc,
 };
 
+use jsonschema_value::{
+    numeric::{to_i64, to_u64},
+    JsonNumber,
+};
 use serde_json::{Number, Value};
 use strum::{EnumDiscriminants, IntoStaticStr, VariantArray};
 
 use crate::{
+    canonical::json::canonical_number,
     keywords::format::{builtin_format, BuiltinFormat},
     Draft, JsonType, JsonTypeSet,
 };
@@ -197,29 +202,18 @@ fn normalized_value(value: &Value) -> Value {
 }
 
 /// Rewrite an integer-valued float (`1.0`, `-0.0`) to its integer form so `Number` equality is value equality.
-#[cfg(not(feature = "arbitrary-precision"))]
 pub(crate) fn normalized_number(number: &Number) -> Number {
-    use crate::canonical::json::{integer_valued_i64, integer_valued_u64};
-    let Some(float) = number
-        .as_f64()
-        .filter(|_| !number.is_i64() && !number.is_u64())
-    else {
-        return number.clone();
-    };
-    integer_valued_u64(float)
-        .map(Number::from)
-        .or_else(|| integer_valued_i64(float).map(Number::from))
-        .unwrap_or_else(|| number.clone())
-}
-
-/// Rewrite an integer-valued float (`1.0`, `-0.0`) to its integer form so `Number` equality is value equality.
-#[cfg(feature = "arbitrary-precision")]
-pub(crate) fn normalized_number(number: &Number) -> Number {
-    // The modeling gate lets through only plain decimals, whose canonical texts are plain too.
-    match crate::canonical::json::canonical_number(number.as_str()) {
-        Some(text) => text.parse().expect("canonical number text parses"),
-        None => number.clone(),
+    if let Some(text) = number
+        .written_digits()
+        .as_deref()
+        .and_then(canonical_number)
+    {
+        return text.parse().expect("canonical number text parses");
     }
+    to_u64(number)
+        .map(Number::from)
+        .or_else(|| to_i64(number).map(Number::from))
+        .unwrap_or_else(|| number.clone())
 }
 
 thread_local! {

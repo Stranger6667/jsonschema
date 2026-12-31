@@ -1,8 +1,8 @@
 use crate::codegen::emit::ValueEmitter;
 use jsonschema_graph::keyword_value;
+use jsonschema_value::numeric;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use referencing::Draft;
 use serde_json::Value;
 use syn::Ident;
 
@@ -16,7 +16,9 @@ use self::{
     regex::{analyze_pattern, compile_regex_match, translate_and_validate_regex, RegexSite},
 };
 use crate::context::{CodegenConfig, CompileContext, RefResultsKey};
-use errors::{invalid_keyword_value_expression, invalid_schema_type_expression};
+use errors::{
+    invalid_keyword_value_expression, invalid_schema_expression, invalid_schema_type_expression,
+};
 
 mod dispatch;
 mod draft;
@@ -178,11 +180,20 @@ fn is_openapi_document(config: &CodegenConfig) -> bool {
         .is_ok_and(|root| resolver.is_openapi_document(root.contents()))
 }
 
-pub(crate) fn parse_nonnegative_integer_keyword(
-    draft: Draft,
+pub(crate) fn parse_nonnegative_integer_keyword<E: ValueEmitter>(
+    ctx: &CompileContext<'_, E>,
     value: &Value,
 ) -> Result<u64, CompiledExpr> {
-    keyword_value::size(draft, value).map_err(invalid_keyword_value_expression)
+    if let Some(digits) = value
+        .as_number()
+        .and_then(|number| ctx.config.numbers.digits(number))
+        .filter(|digits| !numeric::is_whole_literal(digits))
+    {
+        return Err(invalid_schema_expression(&format!(
+            r#"{digits} is not of type "integer""#
+        )));
+    }
+    keyword_value::size(ctx.draft, value).map_err(invalid_keyword_value_expression)
 }
 
 /// Compile a schema into validation code.

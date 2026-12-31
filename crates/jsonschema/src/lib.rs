@@ -1036,7 +1036,7 @@ mod evaluation;
 pub mod formats;
 mod hash;
 pub(crate) use jsonschema_value::{
-    cmp, numeric, unique, Array, Json, LazyInstance, Node, NodeIdentity, Object, SerdeJson,
+    cmp, unique, Array, Json, LazyInstance, Node, NodeIdentity, Object, SerdeJson,
 };
 /// Validating instances in a custom in-memory JSON representation.
 ///
@@ -5627,119 +5627,10 @@ pub mod __private {
         };
     }
     pub mod numeric {
-        /// Compare `value` >= `limit` using runtime numeric semantics.
-        pub fn ge<T>(value: &serde_json::Number, limit: T) -> bool
-        where
-            T: Copy + num_traits::ToPrimitive,
-            u64: jsonschema_value::num_cmp::NumCmp<T>,
-            i64: jsonschema_value::num_cmp::NumCmp<T>,
-            f64: jsonschema_value::num_cmp::NumCmp<T>,
-        {
-            crate::numeric::ge(value, limit)
-        }
-
-        /// Compare `value` <= `limit` using runtime numeric semantics.
-        pub fn le<T>(value: &serde_json::Number, limit: T) -> bool
-        where
-            T: Copy + num_traits::ToPrimitive,
-            u64: jsonschema_value::num_cmp::NumCmp<T>,
-            i64: jsonschema_value::num_cmp::NumCmp<T>,
-            f64: jsonschema_value::num_cmp::NumCmp<T>,
-        {
-            crate::numeric::le(value, limit)
-        }
-
-        pub fn eq<T>(value: &serde_json::Number, limit: T) -> bool
-        where
-            T: Copy + num_traits::ToPrimitive,
-            u64: jsonschema_value::num_cmp::NumCmp<T>,
-            i64: jsonschema_value::num_cmp::NumCmp<T>,
-            f64: jsonschema_value::num_cmp::NumCmp<T>,
-        {
-            crate::numeric::eq(value, limit)
-        }
-
-        /// Compare `value` > `limit` using runtime numeric semantics.
-        pub fn gt<T>(value: &serde_json::Number, limit: T) -> bool
-        where
-            T: Copy + num_traits::ToPrimitive,
-            u64: jsonschema_value::num_cmp::NumCmp<T>,
-            i64: jsonschema_value::num_cmp::NumCmp<T>,
-            f64: jsonschema_value::num_cmp::NumCmp<T>,
-        {
-            crate::numeric::gt(value, limit)
-        }
-
-        /// Compare `value` < `limit` using runtime numeric semantics.
-        pub fn lt<T>(value: &serde_json::Number, limit: T) -> bool
-        where
-            T: Copy + num_traits::ToPrimitive,
-            u64: jsonschema_value::num_cmp::NumCmp<T>,
-            i64: jsonschema_value::num_cmp::NumCmp<T>,
-            f64: jsonschema_value::num_cmp::NumCmp<T>,
-        {
-            crate::numeric::lt(value, limit)
-        }
-
-        /// Check `multipleOf` with integer divisors using runtime numeric semantics.
-        #[must_use]
-        pub fn is_multiple_of_integer(value: &serde_json::Number, multiple: f64) -> bool {
-            crate::numeric::is_multiple_of_integer(value, multiple)
-        }
-
-        /// Check `multipleOf` with fractional divisors using runtime numeric semantics.
-        #[must_use]
-        pub fn is_multiple_of_float(value: &serde_json::Number, multiple: f64) -> bool {
-            crate::numeric::is_multiple_of_float(value, multiple)
-        }
-
-        /// Check `multipleOf` with whole divisors past `2^53` using runtime numeric semantics.
-        #[must_use]
-        pub fn is_multiple_of_whole(value: &serde_json::Number, multiple: u64) -> bool {
-            crate::numeric::is_multiple_of_whole(value, multiple)
-        }
-
-        /// Check numeric bounds with a compiled descriptor for arbitrary-precision schemas.
-        #[cfg(feature = "arbitrary-precision")]
-        #[must_use]
-        pub fn check_compiled_bound(
-            value: &serde_json::Number,
-            op: u8,
-            limit_literal: &'static str,
-        ) -> bool {
-            use jsonschema_value::numeric_check::{
-                check_bound, compile_bound, BoundOp, CompiledBound,
-            };
-
-            #[inline]
-            fn literal_key(literal: &'static str) -> (usize, usize) {
-                (literal.as_ptr() as usize, literal.len())
-            }
-
-            type BoundCache =
-                std::cell::RefCell<ahash::AHashMap<((usize, usize), u8), CompiledBound>>;
-            std::thread_local! {
-                static CACHE: BoundCache = std::cell::RefCell::new(ahash::AHashMap::default());
-            }
-
-            let op_tag = op;
-            let Some(op) = BoundOp::from_u8(op_tag) else {
-                unreachable!("codegen emits only bound op tags 0..=3")
-            };
-            let key = (literal_key(limit_literal), op_tag);
-
-            let compile = || {
-                let limit = serde_json::from_str::<serde_json::Number>(limit_literal)
-                    .expect("Codegen emitted an invalid numeric literal");
-                compile_bound(op, &limit)
-            };
-            CACHE
-                .try_with(|cache| {
-                    let mut cache = cache.borrow_mut();
-                    check_bound(cache.entry(key).or_insert_with(compile), value)
-                })
-                .unwrap_or_else(|_| check_bound(&compile(), value))
-        }
+        pub use jsonschema_value::numeric::{
+            check_written_bound, eq, ge, gt, is_multiple_of_whole, is_multiple_of_written, le, lt,
+            to_i64, BoundOp,
+        };
 
         /// Check `multipleOf` with a compiled descriptor for arbitrary-precision schemas.
         #[cfg(feature = "arbitrary-precision")]
@@ -5748,9 +5639,7 @@ pub mod __private {
             value: &serde_json::Number,
             limit_literal: &'static str,
         ) -> bool {
-            use jsonschema_value::numeric_check::{
-                check_multiple_of, compile_multiple_of, CompiledMultipleOf,
-            };
+            use jsonschema_value::numeric::Divisor;
 
             #[inline]
             fn literal_key(literal: &'static str) -> (usize, usize) {
@@ -5758,7 +5647,7 @@ pub mod __private {
             }
 
             std::thread_local! {
-                static CACHE: std::cell::RefCell<ahash::AHashMap<(usize, usize), CompiledMultipleOf>> =
+                static CACHE: std::cell::RefCell<ahash::AHashMap<(usize, usize), Divisor>> =
                     std::cell::RefCell::new(ahash::AHashMap::default());
             }
             let key = literal_key(limit_literal);
@@ -5766,14 +5655,14 @@ pub mod __private {
             let compile = || {
                 let limit = serde_json::from_str::<serde_json::Number>(limit_literal)
                     .expect("Codegen emitted an invalid numeric literal");
-                compile_multiple_of(&limit)
+                Divisor::new(&limit).expect("Codegen rejects divisors that are not above zero")
             };
             CACHE
                 .try_with(|cache| {
                     let mut cache = cache.borrow_mut();
-                    check_multiple_of(cache.entry(key).or_insert_with(compile), value)
+                    cache.entry(key).or_insert_with(compile).divides(value)
                 })
-                .unwrap_or_else(|_| check_multiple_of(&compile(), value))
+                .unwrap_or_else(|_| compile().divides(value))
         }
     }
 

@@ -35,7 +35,9 @@ use pyo3::{
 };
 use serde_json::{Map, Number, Value};
 
-use crate::{cmp, types::JsonType, Array, Json, JsonNumber, Node, NodeIdentity, Object};
+use crate::{
+    cmp, types::JsonType, unique::hash_number, Array, Json, JsonNumber, Node, NodeIdentity, Object,
+};
 
 type PyNode<'py> = Borrowed<'py, 'py, PyAny>;
 
@@ -1408,8 +1410,8 @@ fn hash_node<H: Hasher>(node: PyNode<'_>, state: &mut H, depth: u8) -> ControlFl
         ObjType::Null => state.write_u32(3_221_225_473),
         ObjType::Bool => (node.as_ptr() == types(node.py()).true_).hash(state),
         ObjType::Int | ObjType::Float | ObjType::Decimal => {
-            if let Some(number) = number_of(node).and_then(|number| number.as_f64()) {
-                crate::unique::number_bits(number).hash(state);
+            if let Some(number) = number_of(node) {
+                hash_number(&number, state);
             }
         }
         ObjType::Str => str_ref(node).unwrap_or_default().hash(state),
@@ -1727,6 +1729,8 @@ mod tests {
     #[test_case("list(range(20))", true; "large unique")]
     #[test_case("list(range(20)) + [0]", false; "large duplicate")]
     #[test_case("[{'a': [1, {'b': 2}]}, {'a': [1, {'b': 2}]}]", false; "nested duplicate")]
+    #[cfg_attr(feature = "arbitrary-precision", test_case("list(range(20)) + [10**29, 10**29 + 1]", true; "large unique integers with one f64"))]
+    #[test_case("list(range(20)) + [2**100, 2.0**100]", false; "large duplicate past u64")]
     #[test_case("(1, 2, 1)", false; "tuple duplicate")]
     fn array_is_unique(expr: &str, want: bool) {
         Python::attach(|py| {

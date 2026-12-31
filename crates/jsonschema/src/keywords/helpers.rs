@@ -315,7 +315,7 @@ pub(crate) fn unit_over(
 
 #[cfg(test)]
 mod tests {
-    use crate::tests_util;
+    use crate::{tests_util, Draft};
     use serde_json::{json, Value};
     use test_case::test_case;
 
@@ -330,5 +330,26 @@ mod tests {
     #[test_case(&json!({"contains": {}, "maxContains": "a"}), "\"a\" is not of type \"integer\"", "/maxContains"; "max contains not integer")]
     fn malformed_size_limit(schema: &Value, message: &str, location: &str) {
         tests_util::assert_compile_error(schema, message, location);
+    }
+
+    #[test_case(Draft::Draft4, "2.0", Err("2.0 is not of type \"integer\""); "zero fraction in draft 4")]
+    #[test_case(Draft::Draft4, "-2.0", Err("-2.0 is not of type \"integer\""); "negative with a zero fraction in draft 4")]
+    #[cfg_attr(feature = "arbitrary-precision", test_case(Draft::Draft4, "-9223372036854775809", Err("-9223372036854775809 is less than the minimum of 0"); "negative past i64 in draft 4"))]
+    #[cfg_attr(feature = "arbitrary-precision", test_case(Draft::Draft202012, "1e400", Ok("abc"); "past f64"))]
+    #[cfg_attr(feature = "arbitrary-precision", test_case(Draft::Draft202012, "4503599627370496.5", Err("4503599627370496.5 is not of type \"integer\""); "fraction that f64 rounds to an integer"))]
+    #[cfg_attr(feature = "arbitrary-precision", test_case(Draft::Draft202012, "1e-400", Err("1e-400 is not of type \"integer\""); "fraction that f64 rounds to zero"))]
+    fn size_limit_reads_the_number(draft: Draft, limit: &str, longest: Result<&str, &str>) {
+        let schema = tests_util::parse_json(&format!(r#"{{"maxLength": {limit}}}"#));
+        let result = crate::options()
+            .with_draft(draft)
+            .without_schema_validation()
+            .build(&schema);
+        match longest {
+            Ok(longest) => assert!(result.expect("Should build").is_valid(&json!(longest))),
+            Err(message) => assert_eq!(
+                result.expect_err("Should reject the schema").to_string(),
+                message
+            ),
+        }
     }
 }

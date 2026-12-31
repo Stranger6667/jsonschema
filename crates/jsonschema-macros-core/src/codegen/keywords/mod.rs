@@ -73,8 +73,8 @@ pub(super) fn compile_count_range<E: ValueEmitter>(
     let err_instance = E::err_instance(format_ident!("instance"));
     if let (Some(min_value), Some(max_value)) = (min_value, max_value) {
         if let (Ok(min), Ok(max)) = (
-            parse_nonnegative_integer_keyword(ctx.draft, min_value),
-            parse_nonnegative_integer_keyword(ctx.draft, max_value),
+            parse_nonnegative_integer_keyword(ctx, min_value),
+            parse_nonnegative_integer_keyword(ctx, max_value),
         ) {
             if min == max {
                 let min_path = ctx.schema_path_for_keyword(min_keyword);
@@ -154,7 +154,7 @@ pub(super) fn compile_limit<E: ValueEmitter>(
     valid: impl FnOnce(&proc_macro2::Literal) -> TokenStream,
 ) -> CompiledExpr {
     let err_instance = E::err_instance(format_ident!("instance"));
-    match parse_nonnegative_integer_keyword(ctx.draft, value) {
+    match parse_nonnegative_integer_keyword(ctx, value) {
         Ok(0) if matches!(limit_kind, Limit::Min) => CompiledExpr::always_true(),
         Ok(limit) => {
             let schema_path = ctx.schema_path_for_keyword(keyword);

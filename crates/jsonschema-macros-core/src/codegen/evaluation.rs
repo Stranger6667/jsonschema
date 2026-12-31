@@ -599,8 +599,7 @@ impl Tree {
                 let schema = self.add(ctx, subschema, location.clone())?;
                 // A bound that is not a count fails the build in the validation code.
                 let bound = |keyword: &str| {
-                    parse_nonnegative_integer_keyword(ctx.draft, ctx.keyword(keywords, keyword)?)
-                        .ok()
+                    parse_nonnegative_integer_keyword(ctx, ctx.keyword(keywords, keyword)?).ok()
                 };
                 let min = bound("minContains");
                 units.push(TreeUnit::Contains {
@@ -1314,7 +1313,7 @@ pub(super) fn compile<E: ValueEmitter>(
     if !base.starts_with("json-schema:///") {
         tables["base"] = json!(base.trim_end_matches('#'));
     }
-    let tables = tables.to_string();
+    let tables = ctx.config.numbers.to_json(&tables);
     let json = E::json_representation();
     let (guard, guarded_instance) = if ctx.counts_nesting() {
         (quote! { __nesting::guard::<#json> }, quote! { &instance, })

@@ -1,11 +1,12 @@
-#[cfg(feature = "arbitrary-precision")]
-use std::borrow::Cow;
-use std::{cell::RefCell, fmt, io, mem};
+use std::{borrow::Cow, cell::RefCell, fmt, io, mem};
 
-#[cfg(feature = "arbitrary-precision")]
-use serde::ser::SerializeStruct;
+use jsonschema_value::{
+    numeric::{float_to_i64, float_to_u64},
+    JsonNumber,
+};
+use num_bigint::BigInt;
 use serde::{
-    ser::{self, Serialize, SerializeMap, SerializeSeq},
+    ser::{self, Serialize, SerializeMap, SerializeSeq, SerializeStruct},
     Serializer,
 };
 use serde_json::{
@@ -13,37 +14,11 @@ use serde_json::{
     Number, Value,
 };
 
-pub(crate) const I64_UPPER_EXCLUSIVE_F64: f64 = 9_223_372_036_854_775_808.0;
-const I64_LOWER_INCLUSIVE_F64: f64 = -9_223_372_036_854_775_808.0;
-pub(crate) const U64_UPPER_EXCLUSIVE_F64: f64 = 18_446_744_073_709_551_616.0;
 const RECURSION_LIMIT: u16 = 255;
 const MAX_SCRATCH_POOL_SIZE: usize = 8;
 const MAX_SCRATCH_CAPACITY: usize = 16_384;
-#[cfg(feature = "arbitrary-precision")]
 const SERDE_JSON_NUMBER_TOKEN: &str = "$serde_json::private::Number";
-#[cfg(feature = "arbitrary-precision")]
 const MAX_EXPANDED_INTEGER_DIGITS: usize = 1 << 20;
-
-/// An integer-valued `f64` within the `u64` range as `u64`, else `None`.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "guarded by the `0.0..U64_UPPER_EXCLUSIVE_F64` range and zero fractional part"
-)]
-pub(crate) fn integer_valued_u64(value: f64) -> Option<u64> {
-    (value.fract() == 0.0 && (0.0..U64_UPPER_EXCLUSIVE_F64).contains(&value))
-        .then_some(value as u64)
-}
-
-/// An integer-valued `f64` within the `i64` range as `i64`, else `None`.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "guarded by the `I64_LOWER_INCLUSIVE_F64..I64_UPPER_EXCLUSIVE_F64` range and zero fractional part"
-)]
-pub(crate) fn integer_valued_i64(value: f64) -> Option<i64> {
-    (value.fract() == 0.0 && (I64_LOWER_INCLUSIVE_F64..I64_UPPER_EXCLUSIVE_F64).contains(&value))
-        .then_some(value as i64)
-}
 
 /// Error returned by [`to_string`].
 #[derive(Debug)]
@@ -134,10 +109,10 @@ struct CanonicalFormatter {
 impl Formatter for CanonicalFormatter {
     #[inline]
     fn write_f64<W: io::Write + ?Sized>(&mut self, writer: &mut W, value: f64) -> io::Result<()> {
-        if let Some(integer) = integer_valued_u64(value) {
+        if let Some(integer) = float_to_u64(value) {
             return self.default.write_u64(writer, integer);
         }
-        if let Some(integer) = integer_valued_i64(value) {
+        if let Some(integer) = float_to_i64(value) {
             return self.default.write_i64(writer, integer);
         }
         if value.fract() == 0.0 {
@@ -213,11 +188,9 @@ impl<'value> CanonicalValue<'value> {
 }
 
 /// Emits already-canonical number text verbatim, without parsing it into a [`Number`].
-#[cfg(feature = "arbitrary-precision")]
 #[doc(hidden)]
 pub struct BorrowedNumber<'a>(pub &'a str);
 
-#[cfg(feature = "arbitrary-precision")]
 impl Serialize for BorrowedNumber<'_> {
     #[inline]
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -230,14 +203,12 @@ impl Serialize for BorrowedNumber<'_> {
     }
 }
 
-#[cfg(feature = "arbitrary-precision")]
 fn push_digits(output: &mut String, digits: &[u8]) {
     output.push_str(std::str::from_utf8(digits).expect("ASCII digits"));
 }
 
 /// Canonical text for a valid JSON-number token, borrowing the input when it is already canonical.
 /// `None` only when the exponent magnitude overflows `usize` (32-bit targets), leaving the raw text.
-#[cfg(feature = "arbitrary-precision")]
 #[doc(hidden)]
 #[inline]
 #[must_use]
@@ -373,7 +344,6 @@ pub fn canonical_number(raw: &str) -> Option<Cow<'_, str>> {
 
 /// Parsed number parts needed past the digit buffer: fraction length, the exact exponent digits
 /// (the `i64` working exponent saturates; the slice keeps a leading `-`), and the sign.
-#[cfg(feature = "arbitrary-precision")]
 struct NumberParts<'a> {
     fraction_len: usize,
     exponent_digits: &'a str,
@@ -383,7 +353,6 @@ struct NumberParts<'a> {
 /// Plain-decimal normal form: `digits` (leading zeros pre-stripped) sit `point_offset` places right of the
 /// point. Trailing zeros are stripped before the `MAX_EXPANDED_INTEGER_DIGITS` cap check so equal values never
 /// straddle it; past the cap the scientific form takes over.
-#[cfg(feature = "arbitrary-precision")]
 fn canonical_fractional_number(
     digits: &[u8],
     point_offset: usize,
@@ -422,10 +391,7 @@ fn canonical_fractional_number(
 /// Scientific normal form `d[.rest]e{E}` for values whose plain expansion exceeds
 /// `MAX_EXPANDED_INTEGER_DIGITS`. `digits` encode `digits x 10^(exponent - fraction_len)`, so
 /// `E = exponent + len(digits) - fraction_len - 1`.
-#[cfg(feature = "arbitrary-precision")]
 fn canonical_scientific_number(digits: &[u8], parts: &NumberParts<'_>) -> Option<String> {
-    use num_bigint::BigInt;
-
     // The plain-decimal re-dispatch has no exponent; `parse_bytes` on an empty slice gives `None`.
     let mut exponent = if parts.exponent_digits.is_empty() {
         BigInt::from(0)
@@ -464,9 +430,8 @@ fn serialize_number<S>(number: &Number, serializer: S) -> Result<S::Ok, S::Error
 where
     S: Serializer,
 {
-    #[cfg(feature = "arbitrary-precision")]
-    {
-        if let Some(text) = canonical_number(number.as_str()) {
+    if let Some(digits) = number.written_digits() {
+        if let Some(text) = canonical_number(&digits) {
             return serializer.serialize_some(&BorrowedNumber(&text));
         }
     }

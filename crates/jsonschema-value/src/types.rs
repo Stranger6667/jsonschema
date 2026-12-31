@@ -8,7 +8,7 @@ use std::str::FromStr;
 
 use serde_json::Value;
 
-use crate::{Json, Node};
+use crate::{decimal::Decimal, Json, Node};
 
 /// Represents a JSON value type.
 ///
@@ -213,47 +213,10 @@ impl JsonTypeSet {
 /// Whether `n` holds an integer value per drafts 6+ (floats with a zero fractional part count as integers).
 #[must_use]
 pub fn number_is_integer(n: &serde_json::Number) -> bool {
-    #[cfg(feature = "arbitrary-precision")]
-    {
-        use crate::numeric::bignum;
-        use num_traits::One;
-
-        if n.is_i64() || n.is_u64() {
-            return true;
-        }
-        // With no exponent to shift the point the fractional digits decide it, which skips the
-        // bignum parses below.
-        let text = serde_json::Number::as_str(n);
-        if let Some((integer, fraction)) = text.split_once('.') {
-            if !fraction.contains(['e', 'E']) {
-                return fraction.bytes().all(|byte| byte == b'0')
-                    && integer
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || byte == b'-');
-            }
-        }
-
-        if let Some(decimal) = bignum::past_digit_budget(text) {
-            return decimal.is_integer();
-        }
-        // Within the budget a number past the primitives is a BigInt or a BigFraction.
-        bignum::try_parse_bigint(n).is_some()
-            || bignum::try_parse_bigfraction(n)
-                .is_some_and(|fraction| fraction.denom().is_none_or(One::is_one))
-    }
-    #[cfg(not(feature = "arbitrary-precision"))]
-    {
-        if n.is_i64() || n.is_u64() {
-            true
-        } else if let Some(f) = n.as_f64() {
-            f.fract() == 0.
-        } else {
-            // Past `f64`, reachable once another crate in the build enables
-            // `serde_json/arbitrary_precision`. Exponent forms are placed only by
-            // `arbitrary-precision`.
-            crate::numeric::decimal_is_multiple_of(&crate::JsonNumber::as_str(n), 1)
-                .unwrap_or(false)
-        }
+    if let Some(text) = crate::JsonNumber::written_digits(n) {
+        n.is_i64() || Decimal::parse(&text).is_integer()
+    } else {
+        n.is_i64() || n.is_u64() || n.as_f64().is_some_and(|float| float.fract() == 0.)
     }
 }
 

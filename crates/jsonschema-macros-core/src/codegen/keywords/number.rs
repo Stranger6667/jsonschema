@@ -116,11 +116,11 @@ fn compile_equal_bounds<E: ValueEmitter>(
         .filter(|limit| limit.is_u64() || limit.is_i64())?;
     let min_path = ctx.schema_path_for_keyword("minimum");
     let max_path = ctx.schema_path_for_keyword("maximum");
-    let value_json = serde_json::to_string(min_value).unwrap();
+    let value_json = ctx.config.numbers.to_json(min_value);
     let limit_expr = build_limit_value_expr(min_value, &value_json);
     let eq_check = equal_bound_check(min_value);
-    let below_check = minmax::generate_numeric_check(ComparisonOp::Lt, limit);
-    let above_check = minmax::generate_numeric_check(ComparisonOp::Gt, limit);
+    let below_check = minmax::generate_numeric_check(&ctx.config.numbers, ComparisonOp::Lt, limit);
+    let above_check = minmax::generate_numeric_check(&ctx.config.numbers, ComparisonOp::Gt, limit);
     Some(CompiledExpr::from_first_error(
         eq_check,
         quote! {
@@ -179,9 +179,9 @@ fn compile_bound<E: ValueEmitter>(
         Err(error) => return invalid_keyword_value_expression(error),
     };
 
-    let check = minmax::generate_numeric_check(op, limit);
+    let check = minmax::generate_numeric_check(&ctx.config.numbers, op, limit);
     let schema_path = ctx.schema_path_for_keyword(keyword);
-    let value_json = serde_json::to_string(value).unwrap();
+    let value_json = ctx.config.numbers.to_json(value);
 
     let error_fn: TokenStream = match op {
         ComparisonOp::Gt => quote! { __err::exclusive_minimum },

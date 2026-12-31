@@ -40,7 +40,9 @@ use rb_sys::{
 };
 use serde_json::{Map, Number, Value};
 
-use crate::{cmp, types::JsonType, Array, Json, JsonNumber, Node, NodeIdentity, Object};
+use crate::{
+    cmp, types::JsonType, unique::hash_number, Array, Json, JsonNumber, Node, NodeIdentity, Object,
+};
 
 /// Depth cap for the walks that materialize a node. A self-referential instance has no bottom, so
 /// they stop here and report instead of overflowing the stack.
@@ -1367,9 +1369,7 @@ fn hash_node<H: Hasher>(value: VALUE, state: &mut H, depth: u16) -> ControlFlow<
             let Some(number) = number_of(value) else {
                 return ControlFlow::Continue(());
             };
-            if let Some(number) = number.as_f64() {
-                crate::unique::number_bits(number).hash(state);
-            }
+            hash_number(&number, state);
         }
     }
     ControlFlow::Continue(())
@@ -1778,6 +1778,9 @@ mod tests {
 
         let repeated = RbNode::new(eval(ruby, &format!("{mixed} + [nil]")));
         assert!(!repeated.as_array().expect("array").is_unique());
+
+        let same_float = RbNode::new(eval(ruby, "(1..16).to_a + [2**100, 2.0**100]"));
+        assert!(!same_float.as_array().expect("array").is_unique());
 
         let arrays = RbNode::new(eval(ruby, "(1..16).map { |i| [i] } + [[1]]"));
         assert!(!arrays.as_array().expect("array").is_unique());

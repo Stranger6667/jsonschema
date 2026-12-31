@@ -10,7 +10,7 @@ pub(in super::super) fn compile<E: ValueEmitter>(
 ) -> CompiledExpr {
     let err_instance = E::err_instance(format_ident!("instance"));
     let schema_path = ctx.schema_path_for_keyword("const");
-    let const_json = serde_json::to_string(value).expect("Failed to serialize const value");
+    let const_json = ctx.config.numbers.to_json(value);
 
     let is_valid = match value {
         // Scalar constants can use direct checks without constructing serde_json::Value.
@@ -23,8 +23,7 @@ pub(in super::super) fn compile<E: ValueEmitter>(
             let as_str = E::instance_as_str();
             quote! { #as_str == Some(#expected) }
         }
-        Value::Number(expected) => {
-            let num_json = expected.to_string();
+        Value::Number(_) => {
             let number_arm = E::match_number_arm(quote! { __cmp::equal_numbers(n, &*EXPECTED) });
             let number_match = E::type_match(
                 format_ident!("instance"),
@@ -34,7 +33,7 @@ pub(in super::super) fn compile<E: ValueEmitter>(
                 {
                     static EXPECTED: __Lazy<__sj::Number> =
                         __Lazy::new(|| {
-                            __sj::from_str(#num_json)
+                            __sj::from_str(#const_json)
                                 .expect("Failed to parse const number")
                         });
                     #number_match

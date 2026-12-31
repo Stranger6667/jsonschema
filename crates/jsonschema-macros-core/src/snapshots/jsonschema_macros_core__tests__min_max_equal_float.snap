@@ -4,6 +4,14 @@ description: "{\"maximum\":1.5,\"minimum\":1.5,\"type\":\"number\"}"
 expression: is_valid_body(schema)
 ---
 match instance {
-            __Value::Number(n) => (__num::ge(n, 1.5f64)) && (__num::le(n, 1.5f64)),
+            __Value::Number(n) => {
+                (__num::check_written_bound(n, __num::BoundOp::Gte, 1.5f64, "1.5"))
+                    && (__num::check_written_bound(
+                        n,
+                        __num::BoundOp::Lte,
+                        1.5f64,
+                        "1.5",
+                    ))
+            }
             _ => false,
         }

@@ -1024,6 +1024,12 @@ impl JsonNumber for JsonbNumber<'_> {
         Cow::Owned(out)
     }
 
+    fn written_digits(&self) -> Option<Cow<'_, str>> {
+        // Up to 12 digits, below 10^12: the nearest `f64` prints as the same number.
+        let is_short = self.count() <= 3 && (-50..=2).contains(&self.weight);
+        (!is_short).then(|| self.as_str())
+    }
+
     fn to_number(&self) -> Cow<'_, serde_json::Number> {
         if let Ok(number) = serde_json::from_str(&self.as_str()) {
             return Cow::Owned(number);
