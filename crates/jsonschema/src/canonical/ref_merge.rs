@@ -12,7 +12,7 @@ use ahash::{AHashMap, AHashSet};
 use crate::canonical::{
     algebra,
     context::CanonicalizationContext,
-    emptiness::{self, DependencyOrder},
+    emptiness::{self, DependencyOrder, KnownTargets},
     ir::{
         ArrayLeaf, ContainsConstraint, Distinctness, ObjectLeaf, ObjectViolation, PropertyMap,
         Schema, SchemaKind,
@@ -380,13 +380,9 @@ struct Readers(AHashMap<Arc<str>, Vec<Arc<str>>>);
 impl Readers {
     fn of(root: &Schema, definitions: &DefinitionMap) -> Self {
         let mut readers: AHashMap<Arc<str>, Vec<Arc<str>>> = AHashMap::new();
-        for (reader, targets) in emptiness::reference_edges(root, definitions) {
-            for (target, _) in targets.iter() {
-                readers
-                    .entry(Arc::clone(target))
-                    .or_default()
-                    .push(Arc::clone(&reader));
-            }
+        let graph = emptiness::ReferenceGraph::over(root, definitions, &KnownTargets::default());
+        for (reader, target) in graph.references() {
+            readers.entry(target).or_default().push(reader);
         }
         Self(readers)
     }

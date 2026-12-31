@@ -6203,21 +6203,16 @@ fn prune_reading_known_targets(
     definitions: &mut DefinitionMap,
     known: &KnownTargets,
 ) -> KnownTargets {
-    let edges = emptiness::reachable_reference_edges(root, definitions, known);
-    // The graph holds the root besides the definitions it reaches.
-    retain_reachable(definitions, edges.len() - 1, edges.keys(), |uri| {
-        edges.contains_key(uri)
+    let (reachable, kept) = emptiness::reachable_targets(root, definitions, known);
+    retain_reachable(definitions, reachable.len(), reachable.iter(), |uri| {
+        reachable.contains(uri)
     });
+    debug_assert_eq!(
+        definitions.len(),
+        reachable.len(),
+        "the prune keeps every body the root reaches and nothing else"
+    );
     debug_assert_references_kept(root, definitions);
-    let mut kept = KnownTargets::default();
-    for (uri, targets) in edges {
-        let body = if uri.as_ref() == ROOT_DEFINITION_KEY {
-            root
-        } else {
-            &definitions[&uri]
-        };
-        kept.insert(body, targets);
-    }
     kept
 }
 

@@ -18,6 +18,7 @@
 - `CanonicalSchema::covers` up to 190x faster for schemas with a long `enum`.
 - `canonicalize` up to 5% faster and `PreparedDocument::canonicalize_at` up to 20% faster for documents with many recursive `$ref`s.
 - `PreparedDocument::canonicalize_at` up to 20% faster when reading many subschemas of one document with many `$ref`s.
+- `PreparedDocument::canonicalize_at` up to 11% faster and `CanonicalSchema::subtract` up to 14% faster for schemas with recursive `$ref`s.
 
 ### Changed
 

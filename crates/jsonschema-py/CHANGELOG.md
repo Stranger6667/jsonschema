@@ -17,6 +17,7 @@
 - `JsonTextValidator` up to 18x faster on objects checked against `required` with more than 16 names.
 - `JsonTextValidator.iter_errors` in time proportional to the number of errors inside a large array or object instead of its square.
 - `canonicalize()` up to 5% faster for schemas with many recursive `$ref`s.
+- `CanonicalSchema.subtract()` up to 14% faster for schemas with recursive `$ref`s.
 
 ### Fixed
 
