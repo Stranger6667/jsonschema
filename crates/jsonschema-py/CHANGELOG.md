@@ -87,6 +87,7 @@
 - `canonicalize()` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
 - `canonical.find_always_valid` listing `additionalItems` in Draft 2020-12, which ignores it.
 - `canonicalize()` leaving a whole document unsimplified when merging a recursive definition takes it off its reference cycle.
+- `canonicalize()` leaving a whole document unsimplified when a recursive definition accepts every value or none through a `$ref` beside it in `allOf`.
 - Panic in `CanonicalSchema.covers` for some schemas with nested `not` and `$ref`s.
 
 #### `canonicalize()` keeping a document `Raw`
@@ -98,6 +99,7 @@
 #### `canonical.find_unsatisfiable`
 
 - Leaving out subschemas that accept no value because a recursive definition requires itself.
+- Leaving out subschemas that accept no value because a recursive definition requires itself through a `$ref` beside it in `allOf`.
 - Leaving out a `$ref` beside a `$dynamicRef` or `$recursiveRef` when no value satisfies both.
 - Leaving out a `not` directly under another `not`.
 - Leaving out subschemas of a schema that has no canonical form and changes nothing where it is.

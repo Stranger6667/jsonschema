@@ -3254,9 +3254,9 @@
     ]
   },
   {
-    "description": "a cycle through the root that a merged definition would collapse is left as written",
+    "description": "a cycle through the root that a merged definition collapses accepts every value",
     "schema": {"$defs": {"d0": {"allOf": [{"$ref": "#/$defs/d1"}, {"type": "integer"}]}, "d1": {"properties": {"x": {"$ref": "#/$defs/d4"}}, "required": ["x"], "type": "object"}, "d2": {"properties": {"x": {"$ref": "#/$defs/d0"}}, "required": ["x"], "type": "object"}, "d3": {"properties": {"x": {"$ref": "#/$defs/d0"}, "y": {"$ref": "#"}}, "required": ["x", "y"], "type": "object"}, "d4": {"type": "integer"}}, "oneOf": [{"$ref": "#/$defs/d3"}, {"$ref": "#"}]},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "oneOf": [{"$ref": "#"}, {"$ref": "#/$defs/d3"}], "$defs": {"d0": {"allOf": [{"type": "integer"}, {"$ref": "#/$defs/d1"}]}, "d1": {"type": "object", "properties": {"x": {"$ref": "#/$defs/d4"}}, "required": ["x"]}, "d3": {"type": "object", "properties": {"x": {"$ref": "#/$defs/d0"}, "y": {"$ref": "#"}}, "required": ["x", "y"]}, "d4": {"type": "integer"}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema"},
     "tests": [{}, 1, {"x": 1, "y": {}}]
   },
   {
@@ -3304,9 +3304,10 @@
     ]
   },
   {
-    "description": "a cycle that a merge would prove to accept nothing is left as written",
+    "description": "a cycle that a merge proves to accept nothing accepts nothing",
     "schema": {"$ref": "#/$defs/c", "$defs": {"c": {"$ref": "#/$defs/a", "properties": {"x": {"$ref": "#/$defs/c"}}}, "a": {"type": "object", "required": ["x"]}}},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/c", "$defs": {"a": {"type": "object", "required": ["x"]}, "c": {"anyOf": [{"allOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"$ref": "#/$defs/a"}]}, {"allOf": [{"type": "object", "properties": {"x": {"$ref": "#/$defs/c"}}}, {"$ref": "#/$defs/a"}]}]}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
+    "satisfiable": false,
     "tests": [
       {"data": {}, "valid": false},
       {"data": {"x": {}}, "valid": false},
@@ -3327,9 +3328,10 @@
     ]
   },
   {
-    "description": "a recursion through the root that a merge would prove to accept nothing is left as written",
+    "description": "a recursion through the root that a merge proves to accept nothing accepts nothing",
     "schema": {"$ref": "#/$defs/a", "properties": {"x": {"$ref": "#"}}, "$defs": {"a": {"type": "object", "required": ["x"]}}},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"allOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"$ref": "#/$defs/a"}]}, {"allOf": [{"type": "object", "properties": {"x": {"$ref": "#"}}}, {"$ref": "#/$defs/a"}]}], "$defs": {"a": {"type": "object", "required": ["x"]}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
+    "satisfiable": false,
     "tests": [
       {"data": {}, "valid": false},
       {"data": {"x": {}}, "valid": false},
@@ -3395,6 +3397,58 @@
       {"data": {"x": 1.5}, "valid": false},
       {"data": {"x": 1, "z": 1.5}, "valid": false},
       {"data": 1, "valid": false}
+    ]
+  },
+  {
+    "description": "a cycle whose references merge into a bare self-reference accepts every value",
+    "schemas": [
+      {"$ref": "#/$defs/a", "$defs": {"a": {"allOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/t"}]}, "t": true}},
+      {"$ref": "#/$defs/a", "$defs": {"a": {"$ref": "#/$defs/a"}}}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema"},
+    "tests": [
+      {"data": 1, "valid": true},
+      {"data": {"a": []}, "valid": true}
+    ]
+  },
+  {
+    "description": "a cycle whose references merge into one that no finite value satisfies accepts nothing",
+    "schemas": [
+      {"$ref": "#/$defs/b", "$defs": {"b": {"allOf": [{"$ref": "#/$defs/r"}, {"properties": {"n": {"$ref": "#/$defs/b"}}}]}, "r": {"type": "object", "required": ["n"]}}},
+      {"$ref": "#/$defs/b", "$defs": {"b": {"type": "object", "required": ["n"], "properties": {"n": {"$ref": "#/$defs/b"}}}}}
+    ],
+    "satisfiable": false,
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
+    "tests": [
+      {"data": {"n": {}}, "valid": false},
+      {"data": 1, "valid": false}
+    ]
+  },
+  {
+    "description": "a definition merges with its targets beside a cycle that its references resolve",
+    "schemas": [
+      {"properties": {"c": {"$ref": "#/$defs/a"}, "s": {"$ref": "#/$defs/u"}}, "$defs": {"a": {"allOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/t"}]}, "t": true, "u": {"allOf": [{"$ref": "#/$defs/str"}, {"minLength": 1}]}, "str": {"type": "string"}}},
+      {"properties": {"s": {"$ref": "#/$defs/u"}}, "$defs": {"u": {"type": "string", "minLength": 1}}}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "properties": {"s": {"$ref": "#/$defs/u"}}}], "$defs": {"u": {"type": "string", "minLength": 1}}},
+    "tests": [
+      {"data": {"s": "x", "c": 1}, "valid": true},
+      {"data": {"s": ""}, "valid": false},
+      {"data": {"s": 1}, "valid": false},
+      {"data": 1, "valid": true}
+    ]
+  },
+  {
+    "description": "a property naming a cycle that its references resolve to accept nothing is forbidden",
+    "schemas": [
+      {"properties": {"c": {"$ref": "#/$defs/b"}, "s": {"$ref": "#/$defs/u"}}, "$defs": {"b": {"allOf": [{"$ref": "#/$defs/r"}, {"properties": {"n": {"$ref": "#/$defs/b"}}}]}, "r": {"type": "object", "required": ["n"]}, "u": {"allOf": [{"$ref": "#/$defs/str"}, {"minLength": 1}]}, "str": {"type": "string"}}},
+      {"properties": {"c": false, "s": {"$ref": "#/$defs/u"}}, "$defs": {"u": {"type": "string", "minLength": 1}}}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "properties": {"c": false, "s": {"$ref": "#/$defs/u"}}}], "$defs": {"u": {"type": "string", "minLength": 1}}},
+    "tests": [
+      {"data": {"s": "x"}, "valid": true},
+      {"data": {"c": {"n": {}}}, "valid": false},
+      {"data": {"s": ""}, "valid": false}
     ]
   }
 ]

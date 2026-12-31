@@ -86,6 +86,7 @@
 - `JSONSchema.canonicalize` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
 - `JSONSchema::Canonical.find_always_valid` listing `additionalItems` in Draft 2020-12, which ignores it.
 - `JSONSchema.canonicalize` leaving a whole document unsimplified when merging a recursive definition takes it off its reference cycle.
+- `JSONSchema.canonicalize` leaving a whole document unsimplified when a recursive definition accepts every value or none through a `$ref` beside it in `allOf`.
 - `JSONSchema.canonicalize` and `CanonicalSchema#intersect` output changing when canonicalized again, for unions of objects whose properties are `$ref`s.
 - Panic in `CanonicalSchema#covers` for some schemas with nested `not` and `$ref`s.
 
@@ -98,6 +99,7 @@
 #### `JSONSchema::Canonical.find_unsatisfiable`
 
 - Leaving out subschemas that accept no value because a recursive definition requires itself.
+- Leaving out subschemas that accept no value because a recursive definition requires itself through a `$ref` beside it in `allOf`.
 - Leaving out a `$ref` beside a `$dynamicRef` or `$recursiveRef` when no value satisfies both.
 - Leaving out a `not` directly under another `not`.
 - Leaving out subschemas of a schema that has no canonical form and changes nothing where it is.
