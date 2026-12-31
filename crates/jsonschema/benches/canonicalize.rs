@@ -286,6 +286,52 @@ mod bench {
                 )
             });
 
+        // Both branches of each level extend the next one, and evaluate the same properties.
+        let unevaluated_properties_over_shared_alternatives = {
+            const LEVELS: usize = 12;
+            let mut defs = Map::with_capacity(LEVELS + 1);
+            for i in 0..LEVELS {
+                let next = format!("#/$defs/level{}", i + 1);
+                defs.insert(
+                    format!("level{i}"),
+                    json!({"anyOf": [
+                        {"$ref": next, "required": ["a"]},
+                        {"$ref": next, "required": ["b"]},
+                    ]}),
+                );
+            }
+            defs.insert(
+                format!("level{LEVELS}"),
+                json!({"properties": {"a": {"type": "integer"}, "b": {"type": "string"}}}),
+            );
+            json!({"$defs": defs, "$ref": "#/$defs/level0", "unevaluatedProperties": false})
+        };
+
+        // Every part extends one definition, whose condition decides what is evaluated.
+        let unevaluated_properties_over_shared_condition = {
+            let mut defs = Map::with_capacity(8);
+            defs.insert(
+                "base".into(),
+                json!({
+                    "properties": {"kind": {"type": "string"}},
+                    "if": {"required": ["kind"]},
+                    "then": {"properties": {"size": {"type": "integer"}}},
+                }),
+            );
+            let mut parts = Vec::with_capacity(7);
+            for i in 0..7_usize {
+                defs.insert(
+                    format!("part{i}"),
+                    json!({
+                        "allOf": [{"$ref": "#/$defs/base"}],
+                        "properties": {format!("p{i}"): {"type": "integer"}},
+                    }),
+                );
+                parts.push(json!({"$ref": format!("#/$defs/part{i}")}));
+            }
+            json!({"$defs": defs, "allOf": parts, "unevaluatedProperties": false})
+        };
+
         let wide_15_40 = wide(15, 40);
         let wide_8_200 = wide(8, 200);
 
@@ -320,6 +366,14 @@ mod bench {
             (
                 "unevaluated_items_over_shared_definitions",
                 &unevaluated_items_over_shared_definitions,
+            ),
+            (
+                "unevaluated_properties_over_shared_alternatives",
+                &unevaluated_properties_over_shared_alternatives,
+            ),
+            (
+                "unevaluated_properties_over_shared_condition",
+                &unevaluated_properties_over_shared_condition,
             ),
             ("wide_15_40", &wide_15_40),
             ("wide_8_200", &wide_8_200),
