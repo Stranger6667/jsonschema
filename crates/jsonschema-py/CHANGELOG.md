@@ -14,6 +14,7 @@
 - Building a validator up to 8% faster for small schemas.
 - Building a `Registry` of many documents about 17% faster.
 - `iter_errors` up to 8% faster when it reports many errors.
+- `canonicalize()` up to 8x faster for `anyOf` with many separate ranges of numbers, string lengths or array lengths.
 - `JsonTextValidator` up to 18x faster on objects checked against `required` with more than 16 names.
 - `JsonTextValidator.iter_errors` in time proportional to the number of errors inside a large array or object instead of its square.
 - `canonicalize()` up to 5% faster for schemas with many recursive `$ref`s.

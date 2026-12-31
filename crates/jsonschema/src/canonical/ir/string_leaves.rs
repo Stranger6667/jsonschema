@@ -1,7 +1,8 @@
-use std::sync::Arc;
+use std::{cmp::Ordering, sync::Arc};
 
 use crate::canonical::ir::{
-    BoundCardinality, Bounds, EncodedContent, LengthBounds, StringFormat, StringLeaf,
+    drop_covered_ranges, BoundCardinality, Bounds, EncodedContent, LengthBounds, StringFormat,
+    StringLeaf,
 };
 
 /// String leaves merged per pattern set and free of windows another one covers. Inserts are
@@ -163,6 +164,30 @@ fn keep_shared_exclusions(leaves: Vec<StringLeaf>) -> Vec<StringLeaf> {
     merged
 }
 
+/// The order of two leaves by every keyword but the length window.
+fn compare_keywords(left: &StringLeaf, right: &StringLeaf) -> Ordering {
+    (
+        &left.patterns,
+        &left.excluded_patterns,
+        &left.formats,
+        &left.excluded_formats,
+        &left.content_media_types,
+        &left.content_encodings,
+        &left.encoded_contents,
+        &left.excluded,
+    )
+        .cmp(&(
+            &right.patterns,
+            &right.excluded_patterns,
+            &right.formats,
+            &right.excluded_formats,
+            &right.content_media_types,
+            &right.content_encodings,
+            &right.encoded_contents,
+            &right.excluded,
+        ))
+}
+
 /// The keywords shared by a merge group; only the length window differs within one.
 struct Group {
     patterns: Vec<Arc<str>>,
@@ -190,28 +215,7 @@ fn merge(mut leaves: Vec<StringLeaf>) -> Vec<StringLeaf> {
     if leaves.len() < 2 {
         return leaves;
     }
-    leaves.sort_by(|left, right| {
-        (
-            &left.patterns,
-            &left.excluded_patterns,
-            &left.formats,
-            &left.excluded_formats,
-            &left.content_media_types,
-            &left.content_encodings,
-            &left.encoded_contents,
-            &left.excluded,
-        )
-            .cmp(&(
-                &right.patterns,
-                &right.excluded_patterns,
-                &right.formats,
-                &right.excluded_formats,
-                &right.content_media_types,
-                &right.content_encodings,
-                &right.encoded_contents,
-                &right.excluded,
-            ))
-    });
+    leaves.sort_by(compare_keywords);
     let mut merged: Vec<StringLeaf> = Vec::with_capacity(leaves.len());
     let mut windows: Vec<LengthBounds> = Vec::new();
     let mut current: Option<Group> = None;
@@ -306,9 +310,6 @@ fn flush_group(
 /// `within(narrow, wide)` says whether every string the pattern `narrow` matches, `wide` matches
 /// too. An excluded pattern constrains no more than another one that matches every string it does.
 fn drop_covered(leaves: &mut Vec<StringLeaf>, within: impl Fn(&Arc<str>, &Arc<str>) -> bool) {
-    if leaves.len() < 2 {
-        return;
-    }
     let covers = |wide: &StringLeaf, narrow: &StringLeaf| {
         wide.lengths.covers(&narrow.lengths)
             && wide
@@ -361,26 +362,16 @@ fn drop_covered(leaves: &mut Vec<StringLeaf>, within: impl Fn(&Arc<str>, &Arc<st
             + 2 * leaf.encoded_contents.len()
             + leaf.excluded.len()
     };
-    let mut keep = vec![true; leaves.len()];
-    for (index, leaf) in leaves.iter().enumerate() {
-        for (other_index, other) in leaves.iter().enumerate() {
-            if index == other_index || !keep[other_index] || !keep[index] {
-                continue;
-            }
-            // Two leaves accepting the same strings keep the one written with fewer keywords.
-            if covers(other, leaf)
-                && (!covers(leaf, other)
-                    || keyword_count(other) < keyword_count(leaf)
-                    || index > other_index)
-            {
-                keep[index] = false;
-            }
-        }
-    }
-    let mut index = 0;
-    leaves.retain(|_| {
-        let keeps = keep[index];
-        index += 1;
-        keeps
-    });
+    drop_covered_ranges(
+        leaves,
+        |left, right| compare_keywords(left, right).is_eq(),
+        |left, right| left.lengths.minimum <= right.lengths.minimum,
+        // Two leaves accepting the same strings keep the one written with fewer keywords.
+        |outer, inner| {
+            covers(outer, inner)
+                && (!covers(inner, outer)
+                    || keyword_count(outer) < keyword_count(inner)
+                    || compare_keywords(outer, inner).is_lt())
+        },
+    );
 }

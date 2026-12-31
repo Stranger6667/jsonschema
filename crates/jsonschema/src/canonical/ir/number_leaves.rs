@@ -1,4 +1,6 @@
-use crate::canonical::ir::{drop_covered, BoundNumber, Divisors, NumberLeaf, Round, Side};
+use std::cmp::Ordering;
+
+use crate::canonical::ir::{drop_covered_ranges, BoundNumber, Divisors, NumberLeaf, Round, Side};
 
 /// Number leaves kept sorted, pairwise unmergeable, and free of leaves another already accepts.
 /// Inserts are batched; the form is restored before any read, so the order in which leaves arrive
@@ -35,14 +37,19 @@ impl NumberLeaves {
         //         {"type": "number", "multipleOf": 0.5},
         //         {"type": "number", "multipleOf": 1.5}
         //       ]  =>  {"type": "number", "multipleOf": 0.5}
-        drop_covered(&mut self.leaves, |outer, inner| {
-            covers(outer, inner)
-                && outer.multiple_of.divide_all(&inner.multiple_of)
-                && outer
-                    .not_multiple_of
-                    .excludes_no_more_than(&inner.not_multiple_of)
-                && (!outer.excludes_integers || inner.excludes_integers)
-        });
+        drop_covered_ranges(
+            &mut self.leaves,
+            same_divisors,
+            |left, right| compare_starts(left, right).is_le(),
+            |outer, inner| {
+                covers(outer, inner)
+                    && outer.multiple_of.divide_all(&inner.multiple_of)
+                    && outer
+                        .not_multiple_of
+                        .excludes_no_more_than(&inner.not_multiple_of)
+                    && (!outer.excludes_integers || inner.excludes_integers)
+            },
+        );
         self.canonical = true;
         // `is_empty` reads the batch without canonicalizing, which relies on this.
         debug_assert_eq!(
@@ -112,36 +119,42 @@ fn merge(mut leaves: Vec<NumberLeaf>) -> Vec<NumberLeaf> {
     if leaves.len() < 2 {
         return leaves;
     }
-    // Sort by divisor first so leaves sharing one are adjacent, then by where each interval starts:
-    // an absent minimum is unbounded below, and on a shared limit the inclusive end starts earlier
-    // than the excluded one.
+    // Sort by divisor first so leaves sharing one are adjacent, then by where each interval starts.
     leaves.sort_by(|left, right| {
         left.multiple_of
             .cmp(&right.multiple_of)
             .then_with(|| left.not_multiple_of.cmp(&right.not_multiple_of))
             .then_with(|| left.excludes_integers.cmp(&right.excludes_integers))
-            .then_with(|| match (&left.minimum, &right.minimum) {
-                (Some(left), Some(right)) if left.to_number() == right.to_number() => {
-                    right.is_inclusive().cmp(&left.is_inclusive())
-                }
-                (left, right) => left.cmp(right),
-            })
+            .then_with(|| compare_starts(left, right))
     });
     let mut merged: Vec<NumberLeaf> = Vec::with_capacity(leaves.len());
     for leaf in leaves {
         match merged.last_mut() {
-            Some(last)
-                if last.multiple_of == leaf.multiple_of
-                    && last.not_multiple_of == leaf.not_multiple_of
-                    && last.excludes_integers == leaf.excludes_integers
-                    && reaches(last, &leaf) =>
-            {
+            Some(last) if same_divisors(last, &leaf) && reaches(last, &leaf) => {
                 *last = hull(std::mem::take(last), leaf);
             }
             _ => merged.push(leaf),
         }
     }
     merged
+}
+
+/// Whether the two leaves differ in nothing but their interval.
+fn same_divisors(left: &NumberLeaf, right: &NumberLeaf) -> bool {
+    left.multiple_of == right.multiple_of
+        && left.not_multiple_of == right.not_multiple_of
+        && left.excludes_integers == right.excludes_integers
+}
+
+/// Which interval starts earlier: an absent minimum is unbounded below, and on a shared limit the
+/// inclusive end starts earlier than the excluded one.
+fn compare_starts(left: &NumberLeaf, right: &NumberLeaf) -> Ordering {
+    match (&left.minimum, &right.minimum) {
+        (Some(left), Some(right)) if left.to_number() == right.to_number() => {
+            right.is_inclusive().cmp(&left.is_inclusive())
+        }
+        (left, right) => left.cmp(right),
+    }
 }
 
 /// Whether `outer` accepts every real value `inner` does, divisors aside.

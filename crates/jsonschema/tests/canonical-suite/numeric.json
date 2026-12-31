@@ -1744,5 +1744,46 @@
       {"data": 0.0, "valid": true},
       {"data": 1, "valid": false}
     ]
+  },
+  {
+    "description": "an integer range inside the last of several ranges with a divisor that divides its own goes, one past them stays",
+    "schema": {"anyOf": [
+      {"type": "integer", "multipleOf": 2, "minimum": 0, "maximum": 10},
+      {"type": "integer", "multipleOf": 2, "minimum": 20, "maximum": 30},
+      {"type": "integer", "multipleOf": 4, "minimum": 20, "maximum": 28},
+      {"type": "integer", "multipleOf": 4, "minimum": 40, "maximum": 48}
+    ]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [
+      {"type": "integer", "multipleOf": 2, "minimum": 0, "maximum": 10},
+      {"type": "integer", "multipleOf": 2, "minimum": 20, "maximum": 30},
+      {"type": "integer", "multipleOf": 4, "minimum": 40, "maximum": 48}
+    ]},
+    "tests": [
+      {"data": 22, "valid": true},
+      {"data": 28, "valid": true},
+      {"data": 44, "valid": true},
+      {"data": 12, "valid": false},
+      {"data": 42, "valid": false}
+    ]
+  },
+  {
+    "description": "a number range inside the last of several ranges with a divisor that divides its own goes, one starting on an excluded end stays",
+    "schema": {"anyOf": [
+      {"type": "number", "multipleOf": 0.5, "minimum": 0, "maximum": 10},
+      {"type": "number", "multipleOf": 0.5, "exclusiveMinimum": 20, "maximum": 30},
+      {"type": "number", "multipleOf": 1.5, "exclusiveMinimum": 20, "maximum": 27},
+      {"type": "number", "multipleOf": 2.5, "minimum": 20, "maximum": 25}
+    ]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [
+      {"type": "number", "multipleOf": 0.5, "minimum": 0, "maximum": 10},
+      {"type": "number", "multipleOf": 2.5, "minimum": 20, "maximum": 25},
+      {"type": "number", "multipleOf": 0.5, "minimum": 20.5, "maximum": 30}
+    ]},
+    "tests": [
+      {"data": 20.5, "valid": true},
+      {"data": 25.5, "valid": true},
+      {"data": 20, "valid": true},
+      {"data": 12, "valid": false}
+    ]
   }
 ]
