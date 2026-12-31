@@ -115,6 +115,15 @@ mod bench {
             "maximum": 1e308,
         });
 
+        // Ranges that neither overlap nor touch, so none merges with another.
+        let separate_ranges = |kind: &str| {
+            json!({"anyOf": (0..1000_usize)
+                .map(|i| json!({"type": kind, "minimum": i * 10, "maximum": i * 10 + 5}))
+                .collect::<Vec<_>>()})
+        };
+        let separate_integer_ranges = separate_ranges("integer");
+        let separate_number_ranges = separate_ranges("number");
+
         let object_with_properties = json!({
             "type": "object",
             "properties": {
@@ -251,6 +260,8 @@ mod bench {
             ("wide_15_40", &wide_15_40),
             ("wide_8_200", &wide_8_200),
             ("wide_numeric_grid", &wide_numeric_grid),
+            ("separate_integer_ranges", &separate_integer_ranges),
+            ("separate_number_ranges", &separate_number_ranges),
             ("object_with_properties", &object_with_properties),
             ("chained_refs", &chained_refs),
             ("open_api", &open_api),

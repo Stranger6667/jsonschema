@@ -301,6 +301,10 @@ mod bench {
         let instance = json!({"field0": 1});
         let name = format!("Definition of {DEFINITION_PROPERTIES} properties in two branches");
         bench_build_and_is_valid(c, &name, &schema, &instance);
+
+        let schema = json!({"pattern": r"\cA".repeat(CONTROL_CHARACTERS)});
+        let name = format!("pattern/{CONTROL_CHARACTERS} control character escapes");
+        bench_build(c, &name, &schema);
     }
 
     // Levels where `unevaluatedProperties` or `unevaluatedItems` checks what the keywords beside it
@@ -445,6 +449,7 @@ mod bench {
     const CONTAINS_BRANCHES: usize = 64;
     const UNEVALUATED_DEPTH: usize = 64;
     const REFERENCES: usize = 256;
+    const CONTROL_CHARACTERS: usize = 512;
     const DEFINITION_PROPERTIES: usize = 1024;
 
     criterion_group!(

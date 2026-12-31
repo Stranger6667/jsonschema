@@ -3,7 +3,7 @@ mod bench {
     use codspeed_criterion_compat::{criterion_group, Criterion};
     use jsonschema::{
         canonical::{self, CanonicalSchema, Satisfiability},
-        Draft, Registry,
+        canonicalize, Draft, Registry,
     };
     use serde_json::{json, Map, Value};
 
@@ -299,6 +299,50 @@ mod bench {
         json!({"$ref": "#/$defs/node", "$defs": {"node": {"type": "object", "properties": properties}}})
     }
 
+    /// Definitions applying the next one to every item of an array and to a property of an object.
+    fn definitions_for_items_and_a_property(depth: usize, last: &Value) -> Value {
+        let mut definitions: Map<String, Value> = (0..depth)
+            .map(|level| {
+                let next = json!({"$ref": format!("#/$defs/Level{}", level + 1)});
+                (
+                    format!("Level{level}"),
+                    json!({"items": next, "properties": {"child": next}}),
+                )
+            })
+            .collect();
+        definitions.insert(format!("Level{depth}"), last.clone());
+        json!({"$defs": definitions, "$ref": "#/$defs/Level0"})
+    }
+
+    /// Maps and lists nested in each other, each level read by several keywords.
+    fn definitions_for_maps_and_lists(depth: usize, last: &Value) -> Value {
+        let mut definitions = Map::new();
+        for level in 0..depth {
+            let next = json!({"$ref": format!("#/$defs/Map{}", level + 1)});
+            let list = json!({"$ref": format!("#/$defs/List{level}")});
+            definitions.insert(
+                format!("Map{level}"),
+                json!({
+                    "additionalProperties": next,
+                    "properties": {"name": {"type": "integer"}},
+                    "items": [list],
+                    "if": false,
+                    "else": list
+                }),
+            );
+            definitions.insert(
+                format!("List{level}"),
+                json!({"additionalProperties": false, "items": next, "maximum": 0}),
+            );
+        }
+        definitions.insert(format!("Map{depth}"), last.clone());
+        json!({
+            "$schema": "https://json-schema.org/draft/2019-09/schema",
+            "$defs": definitions,
+            "$ref": "#/$defs/Map0"
+        })
+    }
+
     /// A string `enum` of `count` values, the first of them replaced by another one when `replaced`.
     fn enum_document(count: usize, replaced: bool) -> Value {
         let values: Vec<Value> = (0..count)
@@ -409,6 +453,31 @@ mod bench {
         let old = canonical(&enum_document(2000, false));
         let new = canonical(&enum_document(2000, true));
         c.bench_function("covers/enum/one_of_2000_replaced", |b| {
+            b.iter(|| old.covers(&new).expect("compares"));
+        });
+        let old = canonical(&definitions_for_items_and_a_property(
+            14,
+            &json!({"required": ["name"]}),
+        ));
+        let new = canonical(&definitions_for_items_and_a_property(
+            14,
+            &json!({"maxProperties": 3}),
+        ));
+        c.bench_function("covers/definitions/items_and_a_property", |b| {
+            b.iter(|| old.covers(&new).expect("compares"));
+        });
+
+        let old = canonicalize(&definitions_for_maps_and_lists(
+            10,
+            &json!({"type": "object"}),
+        ))
+        .expect("valid schema");
+        let new = canonicalize(&definitions_for_maps_and_lists(
+            10,
+            &json!({"maxProperties": 3, "minimum": 1}),
+        ))
+        .expect("valid schema");
+        c.bench_function("covers/definitions/maps_and_lists", |b| {
             b.iter(|| old.covers(&new).expect("compares"));
         });
     }

@@ -6,7 +6,7 @@ mod bench {
         canonical::{self, CanonicalSchema, CanonicalizeOptions},
         PatternOptions,
     };
-    use serde_json::{json, Value};
+    use serde_json::{json, Map, Value};
 
     /// What a generator canonicalizing an `OpenAPI` document uses: formats assert, and the pattern
     /// engine is the backtracking one with the limits raised.
@@ -170,6 +170,24 @@ mod bench {
         }
     }
 
+    /// Definitions applying one other definition both to the value and to its first item.
+    fn definitions_for_a_value_and_its_first_item(depth: usize) -> Value {
+        let mut definitions = Map::new();
+        for level in 0..depth {
+            let list = json!({"$ref": format!("#/$defs/List{level}")});
+            definitions.insert(
+                format!("Both{level}"),
+                json!({"allOf": [list], "prefixItems": [list]}),
+            );
+            definitions.insert(
+                format!("List{level}"),
+                json!({"items": {"$ref": format!("#/$defs/Both{}", level + 1)}}),
+            );
+        }
+        definitions.insert(format!("Both{depth}"), json!({"required": ["name"]}));
+        json!({"$defs": definitions, "$ref": "#/$defs/Both0"})
+    }
+
     pub(crate) fn bench_unsatisfiable(c: &mut Criterion) {
         let fixture = read_json(SMALL_SCHEMAS);
         for (name, schemas) in [
@@ -179,6 +197,10 @@ mod bench {
             ("fhir", vec![read_json(FHIR_SCHEMA)]),
             ("one_of_objects", vec![one_of_objects()]),
             ("one_of_wide_objects", vec![one_of_wide_objects()]),
+            (
+                "definitions_for_a_value_and_its_first_item",
+                vec![definitions_for_a_value_and_its_first_item(16)],
+            ),
         ] {
             c.bench_function(&format!("unsatisfiable/{name}"), |b| {
                 b.iter_with_large_drop(|| {
