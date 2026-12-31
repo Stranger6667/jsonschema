@@ -7,15 +7,11 @@ use std::{collections::BTreeSet, iter, sync::Arc};
 
 use ahash::{AHashMap, AHashSet};
 
-use referencing::Resolver;
-use serde_json::Value;
-
 use crate::canonical::{
-    context::CanonicalizationContext,
     ir::{BoundCardinality, Nodes, ObjectViolation, Schema, SchemaKind},
-    parse::{self, Assumptions, ParseOutput, Pruning},
+    parse::{Assumptions, ParseOutput, Pruning},
     schema::DefinitionMap,
-    CanonicalizationError, ROOT_DEFINITION_KEY,
+    ROOT_DEFINITION_KEY,
 };
 
 /// Where a reference sits relative to the instance being validated.
@@ -972,29 +968,17 @@ fn collect_in_place_references(schema: &Schema, out: &mut Vec<Arc<str>>) {
     );
 }
 
-/// `value`'s canonical form with every resolved target replaced by `false` or `true`, and the
-/// order of its bodies where it holds a reference.
-pub(crate) fn simplify_definitions<'a>(
-    parsed: ParseOutput,
-    value: &'a Value,
-    ctx: &CanonicalizationContext,
-    resolver: &Resolver<'a>,
-) -> Result<(ParseOutput, Option<DependencyOrder>), CanonicalizationError> {
-    let resolved = resolve_definitions(&parsed, |assumptions, pruning| {
-        parse::parse_with(value, ctx, resolver, assumptions, pruning)
-    })?;
-    Ok((resolved.simplified.unwrap_or(parsed), resolved.order))
-}
-
 /// What [`resolve_definitions`] settles on.
 pub(crate) struct Resolved {
     /// The re-parsed form, or `None` where nothing is resolved.
     pub(crate) simplified: Option<ParseOutput>,
     /// The order of the bodies of the form settled on, where the proofs read its reference graph.
     pub(crate) order: Option<DependencyOrder>,
+    /// The assumptions the form was parsed under.
+    pub(crate) assumptions: Assumptions,
 }
 
-/// What `parse` makes of the document behind `first`, its form without assumptions, once every
+/// What `parse` makes of the document behind `first`, its form under `assumptions`, once every
 /// resolved target is replaced by `false` or `true`.
 ///
 /// Applying a proof simplifies definitions it did not name, which can expose a cycle the previous
@@ -1002,13 +986,14 @@ pub(crate) struct Resolved {
 /// simplifies nothing further.
 pub(crate) fn resolve_definitions<E>(
     first: &ParseOutput,
+    mut assumptions: Assumptions,
     parse: impl Fn(&Assumptions, Pruning) -> Result<Option<ParseOutput>, E>,
 ) -> Result<Resolved, E> {
     // Terminates because both sets only grow, into the document's finite set of keys.
-    let mut assumptions = Assumptions::default();
     let mut simplified: Option<ParseOutput> = None;
     loop {
         let parsed = simplified.as_ref().unwrap_or(first);
+        let mut grown = assumptions.clone();
         let mut grew = false;
         // Without a reference there is no graph, no cycle, and nothing to prove.
         let graph = parsed.has_references.then(|| reference_graph_of(parsed));
@@ -1031,28 +1016,33 @@ pub(crate) fn resolve_definitions<E>(
         );
         if let Some(graph) = &graph {
             for uri in unconstrained_members(graph, &components) {
-                grew |= assumptions.accepts_all.insert(uri);
+                grew |= grown.accepts_all.insert(uri);
             }
-            for uri in resolve_empty_definitions(parsed, graph, &components, &parse, &assumptions)?
-            {
-                grew |= assumptions.empty.insert(uri);
+            for uri in resolve_empty_definitions(parsed, graph, &components, &parse, &grown)? {
+                grew |= grown.empty.insert(uri);
             }
         }
         if !grew {
             let order = graph
                 .as_ref()
                 .map(|graph| order_of(&components, graph, &parsed.definitions));
-            return Ok(Resolved { simplified, order });
+            return Ok(Resolved {
+                simplified,
+                order,
+                assumptions,
+            });
         }
         drop(graph);
         // Degrading to `Raw` leaves the proofs unapplied, which reports less but is safe.
-        let Some(reparsed) = parse(&assumptions, Pruning::Prune)? else {
+        let Some(reparsed) = parse(&grown, Pruning::Prune)? else {
             return Ok(Resolved {
                 simplified,
                 order: None,
+                assumptions,
             });
         };
         simplified = Some(reparsed);
+        assumptions = grown;
     }
 }
 
@@ -1429,6 +1419,7 @@ mod tests {
     use test_case::test_case;
 
     use super::*;
+    use crate::canonical::{context::CanonicalizationContext, parse};
 
     // The parse output for `schema`, which is what the pass consumes.
     fn parsed_of(schema: &Value) -> ParseOutput {

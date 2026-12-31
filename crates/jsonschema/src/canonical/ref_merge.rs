@@ -40,10 +40,17 @@ pub(crate) fn simplified<'a>(
     ctx: &CanonicalizationContext,
     resolver: &Resolver<'a>,
 ) -> Result<ParseOutput, CanonicalizationError> {
-    let (parsed, order) = emptiness::simplify_definitions(parsed, value, ctx, resolver)?;
-    let merged = resolve_merged(parsed, order, ctx, |assumptions, pruning| {
+    let parse = |assumptions: &Assumptions, pruning| {
         parse::parse_with(value, ctx, resolver, assumptions, pruning)
-    })?;
+    };
+    let resolved = emptiness::resolve_definitions(&parsed, Assumptions::default(), parse)?;
+    let merged = resolve_merged(
+        resolved.simplified.unwrap_or(parsed),
+        resolved.order,
+        resolved.assumptions,
+        ctx,
+        parse,
+    )?;
     Ok(merged.resolved.unwrap_or(merged.merged))
 }
 
@@ -57,10 +64,12 @@ pub(crate) struct MergedResolution {
 
 /// `parsed`, already resolved as far as its parsed bodies prove, merged with what it references
 /// and resolved again: a merged body on a cycle can hold what a proof needs, such as a `required`
-/// read through a `$ref`. `order` is the order of its bodies, where already known.
+/// read through a `$ref`. `order` is the order of its bodies, where already known, and
+/// `assumptions` are the ones it was parsed under.
 pub(crate) fn resolve_merged<E>(
     parsed: ParseOutput,
     order: Option<DependencyOrder>,
+    assumptions: Assumptions,
     ctx: &CanonicalizationContext,
     parse: impl Fn(&Assumptions, Pruning) -> Result<Option<ParseOutput>, E>,
 ) -> Result<MergedResolution, E> {
@@ -74,7 +83,7 @@ pub(crate) fn resolve_merged<E>(
             resolved: None,
         });
     }
-    let resolved = emptiness::resolve_definitions(&merged, |assumptions, pruning| {
+    let resolved = emptiness::resolve_definitions(&merged, assumptions, |assumptions, pruning| {
         Ok(parse(assumptions, pruning)?
             .map(|parsed| through_targets(parsed, None, pruning, ctx).parsed))
     })?

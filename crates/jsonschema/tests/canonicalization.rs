@@ -2726,6 +2726,28 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
     ];
     "a recursive definition that requires itself through a reference beside it"
 )]
+#[test_case(
+    &json!({
+        "type": "array",
+        "contains": {"$ref": "#/$defs/choice"},
+        "$defs": {
+            "loop": {"$ref": "#/$defs/loop"},
+            "map": {"type": "object", "properties": {"a": {"$ref": "#/$defs/loop"}}},
+            "empty": {"allOf": [{"$ref": "#/$defs/map"}, {"type": "array"}]},
+            "choice": {"anyOf": [{"$ref": "#/$defs/empty"}, {"type": "object", "required": ["b"], "properties": {"b": {"$ref": "#"}}}]}
+        }
+    }),
+    &[
+        ("", UnsatisfiableReason::Conflict(vec![cause("", &["type"]), cause("", &["contains"])])),
+        ("/$defs/choice", UnsatisfiableReason::Empty(cause("/$defs/choice", &["anyOf"]))),
+        ("/$defs/choice/anyOf/0", UnsatisfiableReason::Empty(cause("/$defs/choice/anyOf/0", &["$ref"]))),
+        ("/$defs/choice/anyOf/1", UnsatisfiableReason::Conflict(vec![cause("/$defs/choice/anyOf/1", &["type"]), cause("/$defs/choice/anyOf/1", &["properties", "required"])])),
+        ("/$defs/choice/anyOf/1/properties/b", UnsatisfiableReason::Empty(cause("/$defs/choice/anyOf/1/properties/b", &["$ref"]))),
+        ("/$defs/empty", UnsatisfiableReason::Conflict(vec![cause("/$defs/map", &["type"]), cause("/$defs/empty/allOf/1", &["type"])])),
+        ("/contains", UnsatisfiableReason::Empty(cause("/contains", &["$ref"]))),
+    ];
+    "a choice between a definition that accepts nothing and a root that requires itself"
+)]
 fn unsatisfiable_names_its_reason(document: &Value, expected: &[(&str, UnsatisfiableReason)]) {
     let prepared = options().prepare(document).expect("prepares");
     let expected: BTreeMap<String, UnsatisfiableReason> = expected

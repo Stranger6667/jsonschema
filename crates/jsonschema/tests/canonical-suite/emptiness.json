@@ -251,5 +251,48 @@
       {"data": {"a1": 5}, "valid": false},
       {"data": 1, "valid": false}
     ]
+  },
+  {
+    "description": "a root that requires itself accepts nothing beside a definition that accepts nothing",
+    "schema": {
+      "$defs": {
+        "loop": {"type": "object", "required": ["a"], "properties": {"a": {"$ref": "#/$defs/loop"}}},
+        "optional": {"properties": {"a": {"$ref": "#/$defs/loop"}}},
+        "empty": {"allOf": [{"$ref": "#/$defs/optional"}, {"type": "object", "required": ["a"]}]}
+      },
+      "anyOf": [
+        {"$ref": "#/$defs/empty"},
+        {"type": "object", "required": ["a"], "properties": {"a": {"$ref": "#"}}}
+      ]
+    },
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
+    "tests": [
+      {"data": {}, "valid": false},
+      {"data": {"a": {"a": {}}}, "valid": false},
+      {"data": 1, "valid": false}
+    ]
+  },
+  {
+    "description": "a oneOf between the root and a definition that accepts nothing is the root alone",
+    "schema": {
+      "$defs": {
+        "loop": {"type": "object", "required": ["a"], "properties": {"a": {"$ref": "#/$defs/loop"}}},
+        "optional": {"properties": {"a": {"$ref": "#/$defs/loop"}}},
+        "empty": {
+          "allOf": [
+            {"$ref": "#/$defs/optional"},
+            {"type": "object", "required": ["a"], "properties": {"b": {"$ref": "#/$defs/choice"}}}
+          ]
+        },
+        "choice": {"oneOf": [{"$ref": "#/$defs/empty"}, {}]}
+      },
+      "oneOf": [{"$ref": "#/$defs/empty"}, {"$ref": "#"}]
+    },
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema"},
+    "tests": [
+      {"data": {}, "valid": true},
+      {"data": {"a": 1}, "valid": true},
+      {"data": 1, "valid": true}
+    ]
   }
 ]
