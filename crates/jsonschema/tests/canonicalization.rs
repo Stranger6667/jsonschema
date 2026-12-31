@@ -10393,6 +10393,31 @@ fn all_of_contains(constants: Range<usize>) -> Value {
     json!({"allOf": branches})
 }
 
+// Comparing `large` takes every intersection a comparison may, before `named` is compared.
+fn beside_many_contains(constants: Range<usize>, named: &Value) -> Value {
+    json!({
+        "properties": {"large": all_of_contains(constants), "named": named},
+        "$defs": {
+            "Any": {},
+            "Empty": {"maxProperties": 0},
+            "EmptyValues": {"patternProperties": {"^": {"$ref": "#/$defs/Empty"}}},
+            "AnyAndEmptyValues": {
+                "additionalProperties": {"$ref": "#/$defs/EmptyValues"},
+                "allOf": [{"$ref": "#/$defs/Any"}, {"$ref": "#/$defs/EmptyValues"}],
+                "properties": {"a": {}}
+            },
+            "Nothing": {"not": {}},
+            "NoKeys": {"patternProperties": {"^": {"$ref": "#/$defs/Nothing"}}},
+            "SomeKeys": {
+                "additionalProperties": {"$ref": "#/$defs/NoKeys"},
+                "not": {"$ref": "#/$defs/NoKeys"},
+                "properties": {"a": {}}
+            },
+            "NoKeysAndSomeKeys": {"allOf": [{"$ref": "#/$defs/NoKeys"}, {"$ref": "#/$defs/SomeKeys"}]}
+        }
+    })
+}
+
 fn expression_tree_of_many_kinds(kinds: usize, required: &[&str], span: &Value) -> Value {
     let alternatives: Vec<Value> = (0..kinds)
         .map(|kind| {
@@ -10630,6 +10655,18 @@ fn report_beside_a_wide_definition(message_properties: &Value) -> Value {
     &json!({"oneOf": [{"$ref": "#/$defs/list"}, {"$ref": "#/$defs/named"}], "$defs": {"list": {"type": "array", "items": {"type": "integer"}}, "named": {"type": "array", "contains": between_adjacent_floats()}}}),
     UnknownContainmentReason::CounterexampleNotFound;
     "array branches of a oneOf beside a branch no value is found for"
+)]
+#[test_case(
+    &beside_many_contains(0..28, &json!({"propertyNames": {"$ref": "#/$defs/NoKeysAndSomeKeys"}, "required": ["a"]})),
+    &beside_many_contains(14..42, &json!({})),
+    UnknownContainmentReason::DifferenceTooLarge;
+    "property names under an allOf with a negation beside a comparison that is too large"
+)]
+#[test_case(
+    &beside_many_contains(0..28, &json!({})),
+    &beside_many_contains(14..42, &json!({"propertyNames": {"$ref": "#/$defs/AnyAndEmptyValues"}})),
+    UnknownContainmentReason::DifferenceTooLarge;
+    "property names under an allOf with an unrestricted branch beside a comparison that is too large"
 )]
 fn covers_says_why_it_is_undecided(
     receiver: &Value,
