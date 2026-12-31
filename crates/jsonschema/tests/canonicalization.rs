@@ -10533,24 +10533,8 @@ fn report_beside_a_wide_definition(message_properties: &Value) -> Value {
 #[test_case(
     &nested_negations(&json!({"$ref": "#/$defs/Whole"}), &json!({"$ref": "#/$defs/Fifth"}), &json!({"required": ["a"]})),
     &nested_negations(&json!({"$ref": "#/$defs/Fourth"}), &json!({"$ref": "#/$defs/Whole"}), &json!({"maxProperties": 1})),
-    UnknownContainmentReason::TooManyCombinations;
+    UnknownContainmentReason::DifferenceTooLarge;
     "property names constrained by references to objects"
-)]
-#[test_case(
-    &json!({"not": {}}),
-    &json!({
-        "$ref": "#/$defs/First",
-        "$defs": {
-            "First": {"not": {"$ref": "#/$defs/Second"}, "properties": {"a": {"$ref": "#/$defs/Second"}}, "propertyNames": {"$ref": "#/$defs/Any"}},
-            "Second": {"not": {"$ref": "#/$defs/Third"}, "properties": {"a": {"$ref": "#/$defs/Third"}}},
-            "Third": {"anyOf": [{"$ref": "#/$defs/Fourth"}], "properties": {"a": {"$ref": "#/$defs/Fourth"}}},
-            "Fourth": {"not": {"$ref": "#/$defs/Fifth"}, "propertyNames": {"$ref": "#/$defs/Fourth"}},
-            "Fifth": {"propertyNames": {"$ref": "#"}},
-            "Any": {}
-        }
-    }),
-    UnknownContainmentReason::CounterexampleNotFound;
-    "property names constrained by the document root under nested negations"
 )]
 #[test_case(
     &json!({"not": {}}),
@@ -13084,6 +13068,23 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     &json!({"$schema": "http://json-schema.org/draft-04/schema#", "maxProperties": 0}),
     Containment::No;
     "integer enums of draft 4 under nested negations"
+)]
+// Only the second side accepts `{"a": 1}`.
+#[test_case(
+    &json!({"not": {}}),
+    &json!({
+        "$ref": "#/$defs/First",
+        "$defs": {
+            "First": {"not": {"$ref": "#/$defs/Second"}, "properties": {"a": {"$ref": "#/$defs/Second"}}, "propertyNames": {"$ref": "#/$defs/Any"}},
+            "Second": {"not": {"$ref": "#/$defs/Third"}, "properties": {"a": {"$ref": "#/$defs/Third"}}},
+            "Third": {"anyOf": [{"$ref": "#/$defs/Fourth"}], "properties": {"a": {"$ref": "#/$defs/Fourth"}}},
+            "Fourth": {"not": {"$ref": "#/$defs/Fifth"}, "propertyNames": {"$ref": "#/$defs/Fourth"}},
+            "Fifth": {"propertyNames": {"$ref": "#"}},
+            "Any": {}
+        }
+    }),
+    Containment::No;
+    "property names constrained by the document root under nested negations"
 )]
 #[test_case(
     &json!({"not": {}}),
