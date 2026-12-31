@@ -14,6 +14,7 @@
 - Building a validator up to 8% faster for small schemas.
 - Building a `Registry` of many documents about 17% faster.
 - `JsonTextValidator` up to 18x faster on objects checked against `required` with more than 16 names.
+- `JSONSchema.canonicalize` up to 8x faster for `anyOf` with many separate ranges of numbers, string lengths or array lengths.
 - `JsonTextValidator#each_error` in time proportional to the number of errors inside a large array or object instead of its square.
 - `JSONSchema.canonicalize` up to 5% faster for schemas with many recursive `$ref`s.
 - `CanonicalSchema#subtract` up to 14% faster for schemas with recursive `$ref`s.

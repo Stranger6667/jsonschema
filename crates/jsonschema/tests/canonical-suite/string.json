@@ -873,5 +873,25 @@
       {"data": "c", "valid": false},
       {"data": "", "valid": false}
     ]
+  },
+  {
+    "description": "a length range with a pattern inside the last of several ranges without one goes, one past them stays",
+    "schema": {"anyOf": [
+      {"type": "string", "minLength": 1, "maxLength": 2},
+      {"type": "string", "minLength": 5, "maxLength": 9},
+      {"type": "string", "minLength": 6, "maxLength": 8, "pattern": "^a"},
+      {"type": "string", "minLength": 12, "maxLength": 14, "pattern": "^a"}
+    ]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [
+      {"type": "string", "minLength": 1, "maxLength": 2},
+      {"type": "string", "minLength": 5, "maxLength": 9},
+      {"type": "string", "minLength": 12, "maxLength": 14, "pattern": "^a"}
+    ]},
+    "tests": [
+      {"data": "bbbbbb", "valid": true},
+      {"data": "aaaaaaaaaaaa", "valid": true},
+      {"data": "bbbbbbbbbbbb", "valid": false},
+      {"data": "bbb", "valid": false}
+    ]
   }
 ]

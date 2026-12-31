@@ -1,6 +1,7 @@
 use std::{
     cmp::Ordering,
     hash::{Hash, Hasher},
+    ops::Range,
     sync::Arc,
 };
 
@@ -938,25 +939,44 @@ pub(crate) fn tighter<T>(
     }
 }
 
-/// Drop every leaf whose values another already accepts, where `covers(outer, inner)` says the
-/// values of `inner` all lie in `outer`. A leaf already dropped neither drops nor saves another.
-pub(crate) fn drop_covered<T>(leaves: &mut Vec<T>, covers: impl Fn(&T, &T) -> bool) {
-    if leaves.len() < 2 {
+/// Drop every range whose values another already accepts, where `covers(outer, inner)` says the
+/// values of `inner` all lie in `outer`. A range already dropped neither drops nor saves another.
+///
+/// The ranges are sorted by their other keywords, then by where each starts. Those with the same
+/// keywords are merged, so none of them shares a value with another. Of those with other keywords
+/// only the last one starting no later than a range may cover it.
+pub(crate) fn drop_covered_ranges<T>(
+    ranges: &mut Vec<T>,
+    same_keywords: impl Fn(&T, &T) -> bool,
+    starts_no_later: impl Fn(&T, &T) -> bool,
+    covers: impl Fn(&T, &T) -> bool,
+) {
+    let mut start = 0;
+    let groups: Vec<Range<usize>> = ranges
+        .chunk_by(same_keywords)
+        .map(|group| {
+            let end = start + group.len();
+            std::mem::replace(&mut start, end)..end
+        })
+        .collect();
+    if groups.len() < 2 {
         return;
     }
-    let mut keep = vec![true; leaves.len()];
-    for (index, leaf) in leaves.iter().enumerate() {
-        for (other_index, other) in leaves.iter().enumerate() {
-            if index == other_index || !keep[other_index] || !keep[index] {
-                continue;
-            }
-            if covers(other, leaf) {
-                keep[index] = false;
-            }
-        }
+    let mut keep = vec![true; ranges.len()];
+    for (index, range) in ranges.iter().enumerate() {
+        let covered = groups
+            .iter()
+            .filter(|group| !group.contains(&index))
+            .any(|group| {
+                let candidate = group.start
+                    + ranges[group.start + 1..group.end]
+                        .partition_point(|other| starts_no_later(other, range));
+                keep[candidate] && covers(&ranges[candidate], range)
+            });
+        keep[index] = !covered;
     }
     let mut index = 0;
-    leaves.retain(|_| {
+    ranges.retain(|_| {
         let keeps = keep[index];
         index += 1;
         keeps

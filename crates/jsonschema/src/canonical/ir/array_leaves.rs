@@ -1,5 +1,8 @@
+use std::cmp::Ordering;
+
 use crate::canonical::ir::{
-    ArrayLeaf, BoundCardinality, Bounds, ContainsConstraint, Distinctness, LengthBounds, Schema,
+    drop_covered_ranges, ArrayLeaf, BoundCardinality, Bounds, ContainsConstraint, Distinctness,
+    LengthBounds, Schema,
 };
 
 /// Array leaves merged per distinctness state and item schema, free of windows another
@@ -95,14 +98,7 @@ fn merge(mut leaves: Vec<ArrayLeaf>) -> Vec<ArrayLeaf> {
     if leaves.len() < 2 {
         return leaves;
     }
-    leaves.sort_by(|left, right| {
-        (left.distinctness, &left.prefix, &left.items, &left.contains).cmp(&(
-            right.distinctness,
-            &right.prefix,
-            &right.items,
-            &right.contains,
-        ))
-    });
+    leaves.sort_by(compare_keywords);
     let mut merged: Vec<ArrayLeaf> = Vec::with_capacity(leaves.len());
     let mut windows: Vec<LengthBounds> = Vec::new();
     let mut current: Option<Group> = None;
@@ -125,6 +121,16 @@ fn merge(mut leaves: Vec<ArrayLeaf>) -> Vec<ArrayLeaf> {
     }
     flush_group(&mut merged, current, &mut windows);
     merged
+}
+
+/// The order of two leaves by every keyword but the length window.
+fn compare_keywords(left: &ArrayLeaf, right: &ArrayLeaf) -> Ordering {
+    (left.distinctness, &left.prefix, &left.items, &left.contains).cmp(&(
+        right.distinctness,
+        &right.prefix,
+        &right.items,
+        &right.contains,
+    ))
 }
 
 /// The keywords shared by a merge group; only the length window differs within one.
@@ -358,70 +364,58 @@ fn merge_trivially_conforming(leaves: &mut Vec<ArrayLeaf>) {
 ///         {"type": "array", "uniqueItems": true}
 ///       ]  =>  {"type": "array"}
 fn drop_covered(leaves: &mut Vec<ArrayLeaf>) {
-    if leaves.len() < 2 {
-        return;
-    }
-    let mut keep = vec![true; leaves.len()];
-    for (index, leaf) in leaves.iter().enumerate() {
-        for (other_index, other) in leaves.iter().enumerate() {
-            if index == other_index || !keep[other_index] || !keep[index] {
-                continue;
-            }
+    drop_covered_ranges(
+        leaves,
+        |left, right| compare_keywords(left, right).is_eq(),
+        |left, right| left.lengths.minimum <= right.lengths.minimum,
+        |outer, inner| {
             // Element constraints are compared only for equality: this pass has no context to run
-            // `containment::covers` with. So `other` is looser exactly when its per-index schemas
-            // are an equal prefix of `leaf`'s, it places nothing beyond them, and every
-            // `contains` it has is one `leaf` repeats verbatim, while `leaf` constrains further.
-            let repeats_contains = other
+            // `containment::covers` with. So `outer` is looser exactly when its per-index schemas
+            // are an equal prefix of `inner`'s, it places nothing beyond them, and every
+            // `contains` it has is one `inner` repeats verbatim, while `inner` constrains further.
+            let repeats_contains = outer
                 .contains
                 .iter()
-                .all(|entry| leaf.contains.contains(entry));
-            let looser_items = other.items.is_none()
+                .all(|entry| inner.contains.contains(entry));
+            let looser_items = outer.items.is_none()
                 && repeats_contains
-                && leaf.prefix.starts_with(&other.prefix)
-                && (leaf.items.is_some()
-                    || leaf.prefix.len() > other.prefix.len()
-                    || leaf.contains.len() > other.contains.len());
-            let same_elements = other.prefix == leaf.prefix
-                && other.items == leaf.items
-                && other.contains == leaf.contains;
+                && inner.prefix.starts_with(&outer.prefix)
+                && (inner.items.is_some()
+                    || inner.prefix.len() > outer.prefix.len()
+                    || inner.contains.len() > outer.contains.len());
+            let same_elements = outer.prefix == inner.prefix
+                && outer.items == inner.items
+                && outer.contains == inner.contains;
             // A window of at most one item holds nothing that can repeat, so required distinct
-            // elements are met there whatever the leaf says.
-            let distinct_already = leaf
+            // elements are met there whatever `inner` says.
+            let distinct_already = inner
                 .lengths
                 .maximum
                 .as_ref()
                 .is_some_and(|max| *max <= BoundCardinality::from(1));
-            let looser_distinctness = match other.distinctness {
+            let looser_distinctness = match outer.distinctness {
                 Distinctness::Unconstrained => true,
-                Distinctness::AllDistinct => match leaf.distinctness {
+                Distinctness::AllDistinct => match inner.distinctness {
                     Distinctness::AllDistinct => true,
                     Distinctness::Unconstrained | Distinctness::SomeRepeated => distinct_already,
                 },
-                Distinctness::SomeRepeated => match leaf.distinctness {
+                Distinctness::SomeRepeated => match inner.distinctness {
                     Distinctness::SomeRepeated => true,
                     Distinctness::Unconstrained | Distinctness::AllDistinct => false,
                 },
             };
-            let wider = other.lengths.covers(&leaf.lengths)
+            let wider = outer.lengths.covers(&inner.lengths)
                 && looser_distinctness
                 && (looser_items || same_elements);
             // Leaves agreeing on every keyword but the window were already merged, so one of the
             // keywords is strictly looser here and decides which leaf goes.
             debug_assert!(
-                !wider || other.distinctness != leaf.distinctness || !same_elements,
+                !wider || outer.distinctness != inner.distinctness || !same_elements,
                 "merging left two leaves with the same keywords"
             );
-            let free_of_distinctness = matches!(other.distinctness, Distinctness::Unconstrained)
-                && !matches!(leaf.distinctness, Distinctness::Unconstrained);
-            if wider && (free_of_distinctness || looser_items) {
-                keep[index] = false;
-            }
-        }
-    }
-    let mut index = 0;
-    leaves.retain(|_| {
-        let keeps = keep[index];
-        index += 1;
-        keeps
-    });
+            let free_of_distinctness = matches!(outer.distinctness, Distinctness::Unconstrained)
+                && !matches!(inner.distinctness, Distinctness::Unconstrained);
+            wider && (free_of_distinctness || looser_items)
+        },
+    );
 }

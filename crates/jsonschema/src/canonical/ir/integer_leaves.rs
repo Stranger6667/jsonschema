@@ -1,5 +1,5 @@
 use crate::canonical::ir::{
-    drop_covered, BoundInteger, BoundRational, Bounds, Discrete, Divisors, ExcludedDivisors,
+    drop_covered_ranges, BoundInteger, BoundRational, Bounds, Discrete, Divisors, ExcludedDivisors,
     IntegerBounds, IntegerLeaf, Round,
 };
 
@@ -38,13 +38,21 @@ impl IntegerLeaves {
         //         {"type": "integer", "multipleOf": 2},
         //         {"type": "integer", "multipleOf": 4}
         //       ]  =>  {"type": "integer", "multipleOf": 2}
-        drop_covered(&mut self.leaves, |outer, inner| {
-            outer.bounds.covers(&inner.bounds)
-                && outer.multiple_of.divide_all(&inner.multiple_of)
-                && outer
-                    .not_multiple_of
-                    .excludes_no_more_than(&inner.not_multiple_of)
-        });
+        drop_covered_ranges(
+            &mut self.leaves,
+            |left, right| {
+                left.multiple_of == right.multiple_of
+                    && left.not_multiple_of == right.not_multiple_of
+            },
+            |left, right| left.bounds.minimum <= right.bounds.minimum,
+            |outer, inner| {
+                outer.bounds.covers(&inner.bounds)
+                    && outer.multiple_of.divide_all(&inner.multiple_of)
+                    && outer
+                        .not_multiple_of
+                        .excludes_no_more_than(&inner.not_multiple_of)
+            },
+        );
         self.canonical = true;
         // `is_empty` reads the batch without canonicalizing, which relies on this.
         debug_assert_eq!(

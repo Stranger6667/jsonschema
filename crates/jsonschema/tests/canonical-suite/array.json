@@ -464,5 +464,25 @@
       {"data": [1, 2], "valid": false},
       {"data": 0, "valid": false}
     ]
+  },
+  {
+    "description": "a length range with items inside the last of several ranges without them goes, one past them stays",
+    "schema": {"anyOf": [
+      {"type": "array", "minItems": 1, "maxItems": 2},
+      {"type": "array", "minItems": 5, "maxItems": 9},
+      {"type": "array", "minItems": 6, "maxItems": 8, "items": {"type": "integer"}},
+      {"type": "array", "minItems": 12, "maxItems": 14, "items": {"type": "integer"}}
+    ]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [
+      {"type": "array", "minItems": 1, "maxItems": 2},
+      {"type": "array", "minItems": 5, "maxItems": 9},
+      {"type": "array", "minItems": 12, "maxItems": 14, "items": {"type": "integer"}}
+    ]},
+    "tests": [
+      {"data": ["x", "x", "x", "x", "x", "x"], "valid": true},
+      {"data": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], "valid": true},
+      {"data": ["x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x"], "valid": false},
+      {"data": [1, 1, 1], "valid": false}
+    ]
   }
 ]
