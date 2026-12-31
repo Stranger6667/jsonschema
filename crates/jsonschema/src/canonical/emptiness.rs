@@ -164,65 +164,509 @@ fn collect_definition_references<'a>(schema: &'a Schema, references: &mut Vec<&'
     references.extend(found.into_iter().map(|(uri, _)| uri.as_ref()));
 }
 
-/// The reference graph: each definition key mapped to the targets it reaches and how.
-pub(crate) type ReferenceEdges = AHashMap<Arc<str>, Targets>;
-
-/// The targets one body reaches and how, shared between the graphs that hold the body.
+/// The targets one body reaches and how, shared between the reads of one body.
 pub(crate) type Targets = Arc<[(Arc<str>, Position)]>;
 
-/// Build the reference graph over the root and every definition.
+/// The reference graph over the root and definitions of one map, borrowed from it.
 ///
-/// The root is the node [`ROOT_DEFINITION_KEY`], since the definition map holds no entry for it.
-pub(crate) fn reference_edges(root: &Schema, definitions: &DefinitionMap) -> ReferenceEdges {
-    let mut edges = ReferenceEdges::default();
-    edges.insert(Arc::from(ROOT_DEFINITION_KEY), targets_of(root));
-    for (uri, body) in definitions {
-        edges.insert(Arc::clone(uri), targets_of(body));
-    }
-    edges
+/// Each node is numbered by its key's rank in key order and its targets are stored as those
+/// numbers, so a pointer is hashed once, when the graph is built, however many passes read it.
+pub(crate) struct ReferenceGraph<'a> {
+    /// Each node's key in the map; `None` is the root, which the map holds no entry for.
+    keys: Vec<Option<&'a Arc<str>>>,
+    bodies: Vec<&'a Schema>,
+    /// The node each key names.
+    nodes: AHashMap<&'a str, u32>,
+    root: u32,
+    /// The edges of node `n` are `edges[first_edge[n]..first_edge[n + 1]]`, ordered by target.
+    first_edge: Vec<u32>,
+    edges: Vec<Edge>,
+    /// Whether a node's body names a pointer that is no node of the graph.
+    names_outside: Vec<bool>,
 }
 
-/// [`reference_edges`] restricted to the root and the definitions it reaches.
+#[derive(Clone, Copy)]
+struct Edge {
+    target: u32,
+    position: Position,
+}
+
+/// Which edges a restricted subgraph keeps.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edges {
+    All,
+    InPlaceOnly,
+}
+
+impl Edges {
+    fn keeps(self, edge: Edge) -> bool {
+        self == Edges::All || edge.position == Position::InPlace
+    }
+}
+
+/// Strongly connected components, in the order Tarjan's algorithm closes them.
+#[derive(Default)]
+struct Components {
+    members: Vec<u32>,
+    /// Component `c` is `members[ends[c - 1]..ends[c]]`, from 0 for the first.
+    ends: Vec<u32>,
+}
+
+impl Components {
+    fn iter(&self) -> impl Iterator<Item = &[u32]> {
+        let mut start = 0;
+        self.ends.iter().map(move |end| {
+            let component = &self.members[start..*end as usize];
+            start = *end as usize;
+            component
+        })
+    }
+}
+
+const NO_NODE: u32 = u32::MAX;
+
+fn to_id(index: usize) -> u32 {
+    u32::try_from(index).expect("a reference graph has fewer than `u32::MAX` nodes")
+}
+
+fn key_text(key: Option<&Arc<str>>) -> &str {
+    key.map_or(ROOT_DEFINITION_KEY, AsRef::as_ref)
+}
+
+impl<'a> ReferenceGraph<'a> {
+    /// The graph over `root` and every body of `definitions`; `known` holds the targets of bodies
+    /// walked before.
+    pub(crate) fn over(
+        root: &'a Schema,
+        definitions: &'a DefinitionMap,
+        known: &KnownTargets,
+    ) -> Self {
+        let mut keys: Vec<Option<&'a Arc<str>>> = Vec::with_capacity(definitions.len() + 1);
+        let mut bodies = Vec::with_capacity(definitions.len() + 1);
+        for (key, body) in definitions {
+            keys.push(Some(key));
+            bodies.push(body);
+        }
+        let at = keys.partition_point(|key| key_text(*key) < ROOT_DEFINITION_KEY);
+        keys.insert(at, None);
+        bodies.insert(at, root);
+        Self::build(keys, bodies, None, known)
+    }
+
+    /// The graph over `root` and the bodies of `definitions` it reaches.
+    pub(crate) fn reachable(
+        root: &'a Schema,
+        definitions: &'a DefinitionMap,
+        known: &KnownTargets,
+    ) -> Self {
+        Self::build(vec![None], vec![root], Some(definitions), known)
+    }
+
+    /// Walk the nodes in order, numbering each pointer that `discover` holds a body for when it is
+    /// first named, then renumber in key order.
+    fn build(
+        mut keys: Vec<Option<&'a Arc<str>>>,
+        mut bodies: Vec<&'a Schema>,
+        discover: Option<&'a DefinitionMap>,
+        known: &KnownTargets,
+    ) -> Self {
+        let mut nodes: AHashMap<&'a str, u32> = AHashMap::with_capacity(keys.len());
+        for (id, key) in keys.iter().enumerate() {
+            nodes.insert(key_text(*key), to_id(id));
+        }
+        let mut first_edge = Vec::with_capacity(keys.len() + 1);
+        let mut edges = Vec::new();
+        let mut names_outside = Vec::with_capacity(keys.len());
+        let mut node = 0;
+        while node < bodies.len() {
+            let targets = known.get_or_walk(bodies[node]);
+            first_edge.push(to_id(edges.len()));
+            let mut outside = false;
+            for (target, position) in targets.iter() {
+                let target = if let Some(id) = nodes.get(target.as_ref()) {
+                    *id
+                } else if let Some((key, body)) =
+                    discover.and_then(|map| map.get_key_value(target.as_ref()))
+                {
+                    let id = to_id(keys.len());
+                    keys.push(Some(key));
+                    bodies.push(body);
+                    nodes.insert(key.as_ref(), id);
+                    id
+                } else {
+                    outside = true;
+                    continue;
+                };
+                edges.push(Edge {
+                    target,
+                    position: *position,
+                });
+            }
+            names_outside.push(outside);
+            node += 1;
+        }
+        first_edge.push(to_id(edges.len()));
+        let root = nodes[ROOT_DEFINITION_KEY];
+        let mut graph = Self {
+            keys,
+            bodies,
+            nodes,
+            root,
+            first_edge,
+            edges,
+            names_outside,
+        };
+        if !graph
+            .keys
+            .is_sorted_by(|left, right| key_text(*left) < key_text(*right))
+        {
+            graph = graph.in_key_order();
+        }
+        graph.debug_assert_consistent();
+        graph
+    }
+
+    /// The same graph with its nodes renumbered by key.
+    fn in_key_order(self) -> Self {
+        let mut order: Vec<u32> = (0..to_id(self.keys.len())).collect();
+        order.sort_unstable_by(|left, right| {
+            key_text(self.keys[*left as usize]).cmp(key_text(self.keys[*right as usize]))
+        });
+        let mut rank = vec![NO_NODE; order.len()];
+        for (new, old) in order.iter().enumerate() {
+            rank[*old as usize] = to_id(new);
+        }
+        let mut first_edge = Vec::with_capacity(self.first_edge.len());
+        let mut edges = Vec::with_capacity(self.edges.len());
+        for old in &order {
+            first_edge.push(to_id(edges.len()));
+            // Targets keep their order: `targets_of` sorts them by pointer, which is key order.
+            edges.extend(self.edges_of(*old).iter().map(|edge| Edge {
+                target: rank[edge.target as usize],
+                position: edge.position,
+            }));
+        }
+        first_edge.push(to_id(edges.len()));
+        let mut nodes = self.nodes;
+        for id in nodes.values_mut() {
+            *id = rank[*id as usize];
+        }
+        Self {
+            keys: order.iter().map(|old| self.keys[*old as usize]).collect(),
+            bodies: order.iter().map(|old| self.bodies[*old as usize]).collect(),
+            nodes,
+            root: rank[self.root as usize],
+            first_edge,
+            edges,
+            names_outside: order
+                .iter()
+                .map(|old| self.names_outside[*old as usize])
+                .collect(),
+        }
+    }
+
+    fn debug_assert_consistent(&self) {
+        if !cfg!(debug_assertions) {
+            return;
+        }
+        debug_assert!(
+            self.keys
+                .is_sorted_by(|left, right| key_text(*left) < key_text(*right)),
+            "nodes are numbered in key order"
+        );
+        debug_assert_eq!(self.nodes.len(), self.keys.len(), "one node per key");
+        for (id, key) in self.keys.iter().enumerate() {
+            debug_assert_eq!(
+                self.nodes.get(key_text(*key)).copied(),
+                Some(to_id(id)),
+                "a node's key names that node"
+            );
+        }
+        debug_assert!(
+            self.keys[self.root as usize].is_none(),
+            "the root has no key"
+        );
+        for node in 0..self.keys.len() {
+            let named: Vec<(&str, Position)> = self
+                .edges_of(to_id(node))
+                .iter()
+                .map(|edge| (key_text(self.keys[edge.target as usize]), edge.position))
+                .collect();
+            let walked = targets_of(self.bodies[node]);
+            let walked: Vec<(&str, Position)> = walked
+                .iter()
+                .filter(|(target, _)| self.nodes.contains_key(target.as_ref()))
+                .map(|(target, position)| (target.as_ref(), *position))
+                .collect();
+            debug_assert_eq!(named, walked, "a node's edges are its body's targets");
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    fn edges_of(&self, node: u32) -> &[Edge] {
+        let node = node as usize;
+        let edges = &self.edges[self.first_edge[node] as usize..self.first_edge[node + 1] as usize];
+        debug_assert!(
+            edges
+                .iter()
+                .all(|edge| (edge.target as usize) < self.keys.len()),
+            "every edge leads to a node of the graph"
+        );
+        edges
+    }
+
+    fn key(&self, node: u32) -> Arc<str> {
+        self.keys[node as usize].map_or_else(|| Arc::from(ROOT_DEFINITION_KEY), Arc::clone)
+    }
+
+    fn keys_of(&self, nodes: impl IntoIterator<Item = u32>) -> AHashSet<Arc<str>> {
+        nodes.into_iter().map(|node| self.key(node)).collect()
+    }
+
+    /// Each reference between two nodes, as the keys of the reader and of its target.
+    pub(crate) fn references(&self) -> impl Iterator<Item = (Arc<str>, Arc<str>)> + '_ {
+        (0..to_id(self.len())).flat_map(move |reader| {
+            self.edges_of(reader)
+                .iter()
+                .map(move |edge| (self.key(reader), self.key(edge.target)))
+        })
+    }
+
+    /// Make the root, which references nothing, reference every definition in place.
+    fn root_reads_every_definition(&mut self) {
+        let root = self.root as usize;
+        let end = self.first_edge[root + 1] as usize;
+        debug_assert_eq!(
+            self.first_edge[root] as usize, end,
+            "the root references nothing"
+        );
+        let mut edges = Vec::with_capacity(self.edges.len() + self.len());
+        edges.extend_from_slice(&self.edges[..end]);
+        edges.extend(
+            (0..to_id(self.len()))
+                .filter(|node| *node != self.root)
+                .map(|target| Edge {
+                    target,
+                    position: Position::InPlace,
+                }),
+        );
+        let added = to_id(edges.len() - end);
+        edges.extend_from_slice(&self.edges[end..]);
+        for offset in &mut self.first_edge[root + 1..] {
+            *offset += added;
+        }
+        self.edges = edges;
+    }
+
+    /// Every node, in ascending order.
+    fn all(&self) -> Vec<u32> {
+        (0..to_id(self.len())).collect()
+    }
+
+    fn components(&self) -> Components {
+        self.components_among(&self.all(), Edges::All, &mut self.places())
+    }
+
+    /// A blank `place` argument for [`Self::components_among`].
+    fn places(&self) -> Vec<u32> {
+        vec![NO_NODE; self.len()]
+    }
+
+    /// Tarjan's strongly connected components of the subgraph over `members`, ascending, and the
+    /// edges `keep` selects; iterative so a deep graph cannot overflow the stack.
+    ///
+    /// Components come out in reverse topological order of the condensation. `place` maps a node
+    /// to where it sits in `members`; it holds [`NO_NODE`] for every node before and after, so
+    /// one buffer serves every call over one graph.
+    fn components_among(&self, members: &[u32], keep: Edges, place: &mut [u32]) -> Components {
+        debug_assert!(
+            members.is_sorted_by(|left, right| left < right),
+            "members are distinct and ascending"
+        );
+        debug_assert!(
+            place.iter().all(|place| *place == NO_NODE),
+            "no node is placed before the pass"
+        );
+        for (index, member) in members.iter().enumerate() {
+            place[*member as usize] = to_id(index);
+        }
+        let mut index_of: Vec<u32> = vec![NO_NODE; members.len()];
+        let mut low_of: Vec<u32> = vec![0; members.len()];
+        let mut on_stack: Vec<bool> = vec![false; members.len()];
+        let mut stack: Vec<u32> = Vec::new();
+        let mut components = Components::default();
+        let mut next_index = 0;
+
+        for start in 0..members.len() {
+            if index_of[start] != NO_NODE {
+                continue;
+            }
+            // Each frame is a member plus how many of its edges have been looked at.
+            let mut frames: Vec<(u32, usize)> = vec![(to_id(start), 0)];
+            index_of[start] = next_index;
+            low_of[start] = next_index;
+            next_index += 1;
+            stack.push(to_id(start));
+            on_stack[start] = true;
+
+            while let Some((node, cursor)) = frames.pop() {
+                let local = node as usize;
+                let edges = self.edges_of(members[local]);
+                let next = edges[cursor..]
+                    .iter()
+                    .position(|edge| keep.keeps(*edge) && place[edge.target as usize] != NO_NODE);
+                if let Some(offset) = next {
+                    let target = place[edges[cursor + offset].target as usize];
+                    let target_local = target as usize;
+                    frames.push((node, cursor + offset + 1));
+                    if index_of[target_local] == NO_NODE {
+                        index_of[target_local] = next_index;
+                        low_of[target_local] = next_index;
+                        next_index += 1;
+                        stack.push(target);
+                        on_stack[target_local] = true;
+                        frames.push((target, 0));
+                    } else if on_stack[target_local] {
+                        low_of[local] = low_of[local].min(index_of[target_local]);
+                    }
+                    continue;
+                }
+
+                // Every edge looked at: close the member and propagate its low-link to the caller.
+                if low_of[local] == index_of[local] {
+                    while let Some(member) = stack.pop() {
+                        on_stack[member as usize] = false;
+                        components.members.push(members[member as usize]);
+                        if member == node {
+                            break;
+                        }
+                    }
+                    components.ends.push(to_id(components.members.len()));
+                }
+                if let Some(&(parent, _)) = frames.last() {
+                    let parent = parent as usize;
+                    low_of[parent] = low_of[parent].min(low_of[local]);
+                }
+            }
+        }
+        for member in members {
+            place[*member as usize] = NO_NODE;
+        }
+        components
+    }
+
+    /// Whether `component` contains a cycle over the edges `keep` selects.
+    fn is_cyclic(&self, component: &[u32], keep: Edges) -> bool {
+        match component {
+            [only] => self
+                .edges_of(*only)
+                .iter()
+                .any(|edge| edge.target == *only && keep.keeps(*edge)),
+            _ => component.len() > 1,
+        }
+    }
+
+    /// The members of cyclic components whose internal cycles all pass through a
+    /// [`Position::Consuming`] edge.
+    fn guarded_members(&self, components: &Components) -> Vec<u32> {
+        let mut guarded = Vec::new();
+        let mut place = self.places();
+        for component in components
+            .iter()
+            .filter(|component| self.is_cyclic(component, Edges::All))
+        {
+            let mut members = component.to_vec();
+            members.sort_unstable();
+            let unguarded = self.in_place_cycle_members(&members, &mut place);
+            let kept: Vec<u32> = members
+                .iter()
+                .copied()
+                .filter(|member| unguarded.binary_search(member).is_err())
+                .collect();
+            // Filtering can leave nothing to prove, which ordinary simplification already handles.
+            if self
+                .components_among(&kept, Edges::All, &mut place)
+                .iter()
+                .any(|inner| self.is_cyclic(inner, Edges::All))
+            {
+                guarded.extend(kept);
+            }
+        }
+        guarded
+    }
+
+    /// Members of `component`, ascending, lying on a cycle made only of in-place edges, which no
+    /// assumption may include; returned ascending.
+    ///
+    /// Excluding just these keeps a well-founded member provable when an ill-founded one shares its
+    /// component; dropping them can only destroy cycles among the rest.
+    fn in_place_cycle_members(&self, component: &[u32], place: &mut [u32]) -> Vec<u32> {
+        let mut members: Vec<u32> = self
+            .components_among(component, Edges::InPlaceOnly, place)
+            .iter()
+            .filter(|inner| self.is_cyclic(inner, Edges::InPlaceOnly))
+            .flatten()
+            .copied()
+            .collect();
+        members.sort_unstable();
+        members
+    }
+
+    /// Whether `node`'s body is built solely from references to `members`.
+    fn names_only(&self, node: u32, members: &[bool], is_reference_combination: &[bool]) -> bool {
+        is_reference_combination[node as usize]
+            && !self.names_outside[node as usize]
+            && self
+                .edges_of(node)
+                .iter()
+                .all(|edge| members[edge.target as usize])
+    }
+
+    /// Per node, whether its body is made of references alone, under `allOf` and `anyOf`.
+    fn reference_combinations(&self) -> Vec<bool> {
+        self.bodies
+            .iter()
+            .map(|body| is_reference_combination(body))
+            .collect()
+    }
+}
+
+/// The definition keys `root` reaches, and the targets of the root and of every body it reaches.
 ///
 /// `known` holds the targets of bodies walked before.
-pub(crate) fn reachable_reference_edges(
+pub(crate) fn reachable_targets(
     root: &Schema,
     definitions: &DefinitionMap,
     known: &KnownTargets,
-) -> ReferenceEdges {
-    let mut edges = ReferenceEdges::default();
+) -> (AHashSet<Arc<str>>, KnownTargets) {
+    let mut reached: AHashSet<Arc<str>> = AHashSet::new();
+    let mut kept = KnownTargets::default();
     let root_targets = known.get_or_walk(root);
-    let mut pending: Vec<Arc<str>> = root_targets
-        .iter()
-        .map(|(uri, _)| Arc::clone(uri))
-        .collect();
-    edges.insert(Arc::from(ROOT_DEFINITION_KEY), root_targets);
-    while let Some(uri) = pending.pop() {
-        if edges.contains_key(&uri) {
-            continue;
+    kept.insert(root, Arc::clone(&root_targets));
+    let mut pending = vec![root_targets];
+    while let Some(targets) = pending.pop() {
+        for (target, _) in targets.iter() {
+            if target.as_ref() == ROOT_DEFINITION_KEY || reached.contains(target) {
+                continue;
+            }
+            let Some((key, body)) = definitions.get_key_value(target) else {
+                continue;
+            };
+            reached.insert(Arc::clone(key));
+            let targets = known.get_or_walk(body);
+            kept.insert(body, Arc::clone(&targets));
+            pending.push(targets);
         }
-        let Some(body) = definitions.get(&uri) else {
-            continue;
-        };
-        let targets = known.get_or_walk(body);
-        pending.extend(targets.iter().map(|(target, _)| Arc::clone(target)));
-        edges.insert(uri, targets);
     }
-    edges
+    (reached, kept)
 }
 
-/// [`reference_edges`] over `parsed`, reading the targets its parse already walked.
-pub(crate) fn reference_edges_of(parsed: &ParseOutput) -> ReferenceEdges {
-    let known = &parsed.known_targets;
-    let mut edges = ReferenceEdges::default();
-    edges.insert(
-        Arc::from(ROOT_DEFINITION_KEY),
-        known.get_or_walk(&parsed.root),
-    );
-    for (uri, body) in &parsed.definitions {
-        edges.insert(Arc::clone(uri), known.get_or_walk(body));
-    }
-    edges
+/// [`ReferenceGraph`] over `parsed`, reading the targets its parse already walked.
+pub(crate) fn reference_graph_of(parsed: &ParseOutput) -> ReferenceGraph<'_> {
+    ReferenceGraph::over(&parsed.root, &parsed.definitions, &parsed.known_targets)
 }
 
 /// The targets of bodies already walked, by the body itself, so a body several reads share is
@@ -289,8 +733,8 @@ pub(crate) fn targets_of(body: &Schema) -> Targets {
 /// Every definition key on a reference cycle. Following one leads back to where it started and
 /// never finishes, so callers leave these unresolved.
 ///
-/// Built on the same [`strongly_connected`] pass the emptiness proofs use, so the keys found do not
-/// depend on visit order.
+/// Built on the same component pass the emptiness proofs use, so the keys found do not depend on
+/// visit order.
 pub(crate) fn cyclic_definition_keys(
     definitions: &DefinitionMap,
     within: &BTreeSet<Arc<str>>,
@@ -307,12 +751,15 @@ pub(crate) fn cyclic_definition_keys(
         .collect();
     // `#` is not a key of the map, so nothing resolves through it: the graph covers the definitions
     // alone, against a root that references nothing.
-    let edges = reference_edges(&Schema::truthy(), &reachable);
-    strongly_connected(&edges)
-        .into_iter()
-        .filter(|component| is_cyclic(component, &edges))
+    let root = Schema::truthy();
+    let graph = ReferenceGraph::over(&root, &reachable, &KnownTargets::default());
+    graph
+        .components()
+        .iter()
+        .filter(|component| graph.is_cyclic(component, Edges::All))
         .flatten()
-        .filter(|key| key.as_ref() != ROOT_DEFINITION_KEY)
+        .filter(|node| **node != graph.root)
+        .map(|node| graph.key(*node))
         .collect()
 }
 
@@ -328,36 +775,36 @@ pub(crate) struct DependencyOrder {
 }
 
 pub(crate) fn dependency_order(root: &Schema, definitions: &DefinitionMap) -> DependencyOrder {
-    let edges = reference_edges(root, definitions);
-    order_of(strongly_connected(&edges), &edges, definitions)
+    let graph = ReferenceGraph::over(root, definitions, &KnownTargets::default());
+    order_of(&graph.components(), &graph, definitions)
 }
 
-/// [`dependency_order`] from the components [`strongly_connected`] found in `edges`.
+/// [`dependency_order`] from the components of `graph`.
 fn order_of(
-    components: Vec<Vec<Arc<str>>>,
-    edges: &ReferenceEdges,
+    components: &Components,
+    graph: &ReferenceGraph<'_>,
     definitions: &DefinitionMap,
 ) -> DependencyOrder {
     let mut keys = Vec::with_capacity(definitions.len());
     let mut cyclic = BTreeSet::new();
     let mut has_cycles = false;
     // Tarjan hands a component back once everything it reaches is out, so targets come first.
-    for component in components {
-        let is_on_cycle = is_cyclic(&component, edges);
+    for component in components.iter() {
+        let is_on_cycle = graph.is_cyclic(component, Edges::All);
         has_cycles |= is_on_cycle;
         // The graph holds the root and every definition, and nothing else.
-        for key in component {
-            if key.as_ref() == ROOT_DEFINITION_KEY {
+        for node in component {
+            let Some(key) = graph.keys[*node as usize] else {
                 continue;
-            }
+            };
             debug_assert!(
-                definitions.contains_key(&key),
+                definitions.contains_key(key),
                 "a component holds only nodes of the graph"
             );
             if is_on_cycle {
-                cyclic.insert(Arc::clone(&key));
+                cyclic.insert(Arc::clone(key));
             }
-            keys.push(key);
+            keys.push(Arc::clone(key));
         }
     }
     DependencyOrder {
@@ -370,14 +817,15 @@ fn order_of(
 /// The keys of each reference cycle among the root and `definitions`, one list per strongly
 /// connected component, the root left out.
 pub(crate) fn cycles(root: &Schema, definitions: &DefinitionMap) -> Vec<Vec<Arc<str>>> {
-    let edges = reference_edges(root, definitions);
-    strongly_connected(&edges)
-        .into_iter()
-        .filter(|component| is_cyclic(component, &edges))
+    let graph = ReferenceGraph::over(root, definitions, &KnownTargets::default());
+    graph
+        .components()
+        .iter()
+        .filter(|component| graph.is_cyclic(component, Edges::All))
         .map(|component| {
             component
-                .into_iter()
-                .filter(|key| key.as_ref() != ROOT_DEFINITION_KEY)
+                .iter()
+                .filter_map(|node| graph.keys[*node as usize].map(Arc::clone))
                 .collect::<Vec<_>>()
         })
         .filter(|cycle| !cycle.is_empty())
@@ -387,56 +835,36 @@ pub(crate) fn cycles(root: &Schema, definitions: &DefinitionMap) -> Vec<Vec<Arc<
 /// Every definition key, ordered so a body comes after every body it reads. Only the bodies on one
 /// cycle have no such order among themselves.
 pub(crate) fn targets_first(definitions: &DefinitionMap) -> Vec<Arc<str>> {
-    strongly_connected(&reference_edges(&Schema::truthy(), definitions))
-        .into_iter()
+    let root = Schema::truthy();
+    let graph = ReferenceGraph::over(&root, definitions, &KnownTargets::default());
+    graph
+        .components()
+        .iter()
         .flatten()
-        .filter(|key| definitions.contains_key(key))
+        .filter_map(|node| graph.keys[*node as usize].map(Arc::clone))
         .collect()
 }
 
-/// Every member of a cyclic component whose internal cycles all pass through a
+/// Every key of `graph` on a cyclic component whose internal cycles all pass through a
 /// [`Position::Consuming`] edge. The rest keep their references symbolic.
 ///
-/// Flat, not grouped: one hypothesis covers every member at once, so the grouping the SCC pass
-/// produces has no consumer.
-pub(crate) fn guarded_members(edges: &ReferenceEdges) -> AHashSet<Arc<str>> {
-    guarded_members_of(edges, &strongly_connected(edges))
+/// Flat, not grouped: one hypothesis covers every member at once, so the grouping the component
+/// pass produces has no consumer.
+fn guarded_members_of(graph: &ReferenceGraph<'_>, components: &Components) -> AHashSet<Arc<str>> {
+    graph.keys_of(graph.guarded_members(components))
 }
 
-/// [`guarded_members`] over the components [`strongly_connected`] found in `edges`.
-fn guarded_members_of(edges: &ReferenceEdges, components: &[Vec<Arc<str>>]) -> AHashSet<Arc<str>> {
-    components
-        .iter()
-        .filter(|component| is_cyclic(component, edges))
-        .filter_map(|component| {
-            let unguarded = in_place_cycle_members(component, edges);
-            let guarded: Vec<Arc<str>> = component
-                .iter()
-                .filter(|key| !unguarded.contains(*key))
-                .cloned()
-                .collect();
-            // Filtering can leave nothing to prove, which ordinary simplification already handles.
-            let remaining = restrict(&guarded, edges, Edges::All);
-            strongly_connected(&remaining)
-                .iter()
-                .any(|inner| is_cyclic(inner, &remaining))
-                .then_some(guarded)
-        })
-        .flatten()
-        .collect()
-}
-
-/// Members lying on a cycle made only of in-place edges, which no assumption may include.
+/// The targets of `definitions` every cycle through which passes a consuming position.
 ///
-/// Excluding just these keeps a well-founded member provable when an ill-founded one shares its
-/// component; dropping them can only destroy cycles among the rest.
-fn in_place_cycle_members(component: &[Arc<str>], edges: &ReferenceEdges) -> AHashSet<Arc<str>> {
-    let restricted = restrict(component, edges, Edges::InPlaceOnly);
-    strongly_connected(&restricted)
-        .into_iter()
-        .filter(|inner| is_cyclic(inner, &restricted))
-        .flatten()
-        .collect()
+/// `#` names a root the map does not hold, so a cycle through it is invisible here. The root is
+/// taken to name every target in place, which leaves out any target reaching `#` in place.
+pub(crate) fn guarded_targets(definitions: &DefinitionMap) -> AHashSet<Arc<str>> {
+    let root = Schema::truthy();
+    let mut graph = ReferenceGraph::over(&root, definitions, &KnownTargets::default());
+    graph.root_reads_every_definition();
+    let mut guarded = graph.guarded_members(&graph.components());
+    guarded.retain(|node| *node != graph.root);
+    graph.keys_of(guarded)
 }
 
 /// Definition keys on a cycle whose every edge is in place.
@@ -445,12 +873,19 @@ pub(crate) fn in_place_cycle_keys(
     definitions: &DefinitionMap,
 ) -> AHashSet<Arc<str>> {
     // A cycle through a key the root reaches holds only keys the root reaches.
-    let edges = reachable_reference_edges(root, definitions, &KnownTargets::default());
-    strongly_connected(&edges)
-        .into_iter()
-        .filter(|component| is_cyclic(component, &edges))
-        .flat_map(|component| in_place_cycle_members(&component, &edges))
-        .collect()
+    let graph = ReferenceGraph::reachable(root, definitions, &KnownTargets::default());
+    let mut found = Vec::new();
+    let mut place = graph.places();
+    for component in graph
+        .components()
+        .iter()
+        .filter(|component| graph.is_cyclic(component, Edges::All))
+    {
+        let mut members = component.to_vec();
+        members.sort_unstable();
+        found.extend(graph.in_place_cycle_members(&members, &mut place));
+    }
+    graph.keys_of(found)
 }
 
 /// Whether `root` reads itself back on the same value through a body that inverts its operand.
@@ -482,27 +917,16 @@ pub(crate) fn root_inverts_on_an_in_place_cycle(
     if !reaches_root {
         return false;
     }
-    let edges = reference_edges(root, &bodies);
-    let nodes: Vec<Arc<str>> = edges.keys().cloned().collect();
-    let in_place = restrict(&nodes, &edges, Edges::InPlaceOnly);
-    strongly_connected(&in_place)
-        .into_iter()
-        .find(|component| {
-            component
-                .iter()
-                .any(|key| key.as_ref() == ROOT_DEFINITION_KEY)
-        })
+    let graph = ReferenceGraph::over(root, &bodies, &KnownTargets::default());
+    graph
+        .components_among(&graph.all(), Edges::InPlaceOnly, &mut graph.places())
+        .iter()
+        .find(|component| component.contains(&graph.root))
         .is_some_and(|component| {
-            is_cyclic(&component, &in_place)
-                && component.iter().any(|key| {
-                    // The graph's nodes are the root and the bodies it was built over.
-                    let body = if key.as_ref() == ROOT_DEFINITION_KEY {
-                        root
-                    } else {
-                        &bodies[key]
-                    };
-                    inverts(body)
-                })
+            graph.is_cyclic(component, Edges::InPlaceOnly)
+                && component
+                    .iter()
+                    .any(|node| inverts(graph.bodies[*node as usize]))
         })
 }
 
@@ -516,131 +940,6 @@ fn collect_in_place_references(schema: &Schema, out: &mut Vec<Arc<str>>) {
             .filter(|(_, position)| *position == Position::InPlace)
             .map(|(uri, _)| Arc::clone(uri)),
     );
-}
-
-/// Which edges a restricted subgraph keeps.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Edges {
-    All,
-    InPlaceOnly,
-}
-
-/// `component`'s own subgraph, dropping edges to non-members and, for [`Edges::InPlaceOnly`],
-/// consuming ones.
-fn restrict(component: &[Arc<str>], edges: &ReferenceEdges, keep: Edges) -> ReferenceEdges {
-    let members: AHashSet<&Arc<str>> = component.iter().collect();
-    component
-        .iter()
-        .map(|key| {
-            let targets = edges
-                .get(key)
-                .map(|targets| {
-                    targets
-                        .iter()
-                        .filter(|(target, position)| {
-                            members.contains(target)
-                                && (keep == Edges::All || *position == Position::InPlace)
-                        })
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
-            (Arc::clone(key), targets)
-        })
-        .collect()
-}
-
-/// Whether `component` contains a cycle.
-fn is_cyclic(component: &[Arc<str>], edges: &ReferenceEdges) -> bool {
-    match component {
-        [only] => edges
-            .get(only)
-            .is_some_and(|targets| targets.iter().any(|(target, _)| target == only)),
-        _ => component.len() > 1,
-    }
-}
-
-/// Tarjan's strongly connected components, iterative so a deep graph cannot overflow the stack.
-///
-/// Components come out in reverse topological order of the condensation.
-fn strongly_connected(edges: &ReferenceEdges) -> Vec<Vec<Arc<str>>> {
-    // Walked over positions in the sorted key list, so each edge is hashed once.
-    let mut nodes: Vec<_> = edges.iter().collect();
-    nodes.sort_unstable_by_key(|(key, _)| *key);
-    let mut position: AHashMap<&str, usize> = AHashMap::with_capacity(nodes.len());
-    for (index, (key, _)) in nodes.iter().enumerate() {
-        position.insert(key.as_ref(), index);
-    }
-    // The targets of node `n` are `targets[first_target[n]..first_target[n + 1]]`.
-    let mut first_target: Vec<usize> = Vec::with_capacity(nodes.len() + 1);
-    let mut targets: Vec<usize> = Vec::new();
-    for (_, out) in &nodes {
-        first_target.push(targets.len());
-        targets.extend(
-            out.iter()
-                .filter_map(|(target, _)| position.get(target.as_ref()).copied()),
-        );
-    }
-    first_target.push(targets.len());
-    let keys: Vec<&Arc<str>> = nodes.into_iter().map(|(key, _)| key).collect();
-
-    let mut index_of: Vec<Option<usize>> = vec![None; keys.len()];
-    let mut low_of: Vec<usize> = vec![0; keys.len()];
-    let mut on_stack: Vec<bool> = vec![false; keys.len()];
-    let mut stack: Vec<usize> = Vec::new();
-    let mut components = Vec::new();
-    let mut next_index = 0;
-
-    for root in 0..keys.len() {
-        if index_of[root].is_some() {
-            continue;
-        }
-        // Each frame is a node plus how many of its targets have been visited.
-        let mut frames: Vec<(usize, usize)> = vec![(root, 0)];
-        index_of[root] = Some(next_index);
-        low_of[root] = next_index;
-        next_index += 1;
-        stack.push(root);
-        on_stack[root] = true;
-
-        while let Some((node, cursor)) = frames.pop() {
-            let next = first_target[node] + cursor;
-            if next < first_target[node + 1] {
-                let target = targets[next];
-                frames.push((node, cursor + 1));
-                if let Some(target_index) = index_of[target] {
-                    if on_stack[target] {
-                        low_of[node] = low_of[node].min(target_index);
-                    }
-                } else {
-                    index_of[target] = Some(next_index);
-                    low_of[target] = next_index;
-                    next_index += 1;
-                    stack.push(target);
-                    on_stack[target] = true;
-                    frames.push((target, 0));
-                }
-                continue;
-            }
-
-            // Every target visited: close the node and propagate its low-link to the caller.
-            if Some(low_of[node]) == index_of[node] {
-                let mut component = Vec::new();
-                while let Some(member) = stack.pop() {
-                    on_stack[member] = false;
-                    component.push(Arc::clone(keys[member]));
-                    if member == node {
-                        break;
-                    }
-                }
-                components.push(component);
-            }
-            if let Some(&(parent, _)) = frames.last() {
-                low_of[parent] = low_of[parent].min(low_of[node]);
-            }
-        }
-    }
-    components
 }
 
 /// `value`'s canonical form with every resolved target replaced by `false` or `true`, and the
@@ -681,13 +980,11 @@ pub(crate) fn resolve_definitions<E>(
     loop {
         let parsed = simplified.as_ref().unwrap_or(first);
         let mut grew = false;
-        let edges = reference_edges_of(parsed);
-        // Without a reference there is no cycle to find.
-        let components = if parsed.has_references {
-            strongly_connected(&edges)
-        } else {
-            Vec::new()
-        };
+        // Without a reference there is no graph, no cycle, and nothing to prove.
+        let graph = parsed.has_references.then(|| reference_graph_of(parsed));
+        let components = graph
+            .as_ref()
+            .map_or_else(Components::default, ReferenceGraph::components);
         // Proving a target empty can leave a cycle with nothing on it, and removing one can
         // leave a target provably empty, so neither order is enough - only running both to a fixed
         // point is.
@@ -696,21 +993,28 @@ pub(crate) fn resolve_definitions<E>(
         // under `allOf` or `anyOf` - the only operators a qualifying body is built from - puts an
         // inversion anywhere.
         debug_assert!(
-            !inverts_on_a_cycle(parsed, &edges, &components) || assumptions.accepts_all.is_empty(),
+            graph
+                .as_ref()
+                .is_none_or(|graph| !inverts_on_a_cycle(graph, &components))
+                || assumptions.accepts_all.is_empty(),
             "resolving a target as `true` never puts an inversion over a later round"
         );
-        for uri in unconstrained_members(parsed, &edges, &components) {
-            grew |= assumptions.accepts_all.insert(uri);
-        }
-        for uri in resolve_empty_definitions(parsed, &edges, &components, &parse, &assumptions)? {
-            grew |= assumptions.empty.insert(uri);
+        if let Some(graph) = &graph {
+            for uri in unconstrained_members(graph, &components) {
+                grew |= assumptions.accepts_all.insert(uri);
+            }
+            for uri in resolve_empty_definitions(parsed, graph, &components, &parse, &assumptions)?
+            {
+                grew |= assumptions.empty.insert(uri);
+            }
         }
         if !grew {
-            let order = parsed
-                .has_references
-                .then(|| order_of(components, &edges, &parsed.definitions));
+            let order = graph
+                .as_ref()
+                .map(|graph| order_of(&components, graph, &parsed.definitions));
             return Ok(Resolved { simplified, order });
         }
+        drop(graph);
         // Degrading to `Raw` leaves the proofs unapplied, which reports less but is safe.
         let Some(reparsed) = parse(&assumptions, Pruning::Prune)? else {
             return Ok(Resolved {
@@ -726,18 +1030,28 @@ pub(crate) fn resolve_definitions<E>(
 ///
 /// `cyclic` holds every definition on a cycle.
 pub(crate) fn may_resolve_a_cycle(parsed: &ParseOutput, cyclic: &BTreeSet<Arc<str>>) -> bool {
-    let edges = reference_edges_of(parsed);
-    let keys: AHashSet<Arc<str>> = edges.keys().cloned().collect();
+    let graph = reference_graph_of(parsed);
+    let every_node = vec![true; graph.len()];
+    let is_reference_combination = graph.reference_combinations();
     // Bodies that accept every value through a cycle name nothing but references, and the cycle
     // passes through at least one of them.
     let may_accept_all = cyclic
         .iter()
         .map(AsRef::as_ref)
         .chain(iter::once(ROOT_DEFINITION_KEY))
-        .any(|key| body_of(parsed, key).is_some_and(|body| names_only(body, &keys)));
-    let components = strongly_connected(&edges);
-    (may_accept_all && !unconstrained_members(parsed, &edges, &components).is_empty())
-        || !plausible_assumptions(parsed, guarded_members_of(&edges, &components)).is_empty()
+        .any(|key| {
+            graph
+                .nodes
+                .get(key)
+                .is_some_and(|node| graph.names_only(*node, &every_node, &is_reference_combination))
+        });
+    let components = graph.components();
+    // `reference_to_definition` is the only producer of `Reference`, so without one no body
+    // accepts every value through a cycle.
+    (may_accept_all
+        && parsed.has_references
+        && !unconstrained_members(&graph, &components).is_empty())
+        || !plausible_assumptions(parsed, guarded_members_of(&graph, &components)).is_empty()
 }
 
 /// Keys whose body names nothing but other such keys.
@@ -745,63 +1059,67 @@ pub(crate) fn may_resolve_a_cycle(parsed: &ParseOutput, cyclic: &BTreeSet<Arc<st
 /// Closed under the reference edges and free of assertions, so every walk out of a member stays
 /// inside the set forever without reaching one.
 ///
-/// `components` are the ones [`strongly_connected`] found in `edges`.
+/// `components` are the ones [`ReferenceGraph::components`] found in `graph`.
 fn unconstrained_members(
-    parsed: &ParseOutput,
-    edges: &ReferenceEdges,
-    components: &[Vec<Arc<str>>],
+    graph: &ReferenceGraph<'_>,
+    components: &Components,
 ) -> AHashSet<Arc<str>> {
-    // `reference_to_definition` is the only producer of `Reference`, so without one no body
-    // qualifies. A member accepts every value wherever it is named, `not` and `oneOf` included. A
-    // cycle through `not` or `oneOf` is another matter: it has no fixed point, so what it accepts
-    // depends on the validator, and resolving a member it reads changes that result.
+    // `reference_to_definition` is the only producer of `Reference`, so a graph exists only where
+    // a body may qualify. A member accepts every value wherever it is named, `not` and `oneOf`
+    // included. A cycle through `not` or `oneOf` is another matter: it has no fixed point, so what
+    // it accepts depends on the validator, and resolving a member it reads changes that result.
     // Both gates read the current IR, so a later round still resolves what an earlier one declined.
     //
     // e.g.  {"$defs": {"a": {"$ref": "#/$defs/a"}}, "not": {"$ref": "#/$defs/a"}}  =>  false
-    if !parsed.has_references || inverts_on_a_cycle(parsed, edges, components) {
+    if inverts_on_a_cycle(graph, components) {
         return AHashSet::default();
     }
-    let mut members: AHashSet<Arc<str>> = edges.keys().cloned().collect();
-    // Who names each key, so dropping one revisits only the bodies that named it rather than
+    let mut members = vec![true; graph.len()];
+    let is_reference_combination = graph.reference_combinations();
+    // Who names each node, so dropping one revisits only the bodies that named it rather than
     // re-testing every member - a plain alias chain drops one key per sweep otherwise.
-    let mut named_by: AHashMap<Arc<str>, Vec<Arc<str>>> = AHashMap::default();
-    for (key, targets) in edges {
-        for (target, _) in targets.iter() {
-            named_by
-                .entry(Arc::clone(target))
-                .or_default()
-                .push(Arc::clone(key));
+    // The nodes naming node `n` are `named_by[first_namer[n]..first_namer[n + 1]]`.
+    let mut first_namer = vec![0_u32; graph.len() + 1];
+    for edge in &graph.edges {
+        first_namer[edge.target as usize + 1] += 1;
+    }
+    for node in 0..graph.len() {
+        first_namer[node + 1] += first_namer[node];
+    }
+    let mut filled = first_namer.clone();
+    let mut named_by = vec![NO_NODE; graph.edges.len()];
+    for node in 0..to_id(graph.len()) {
+        for edge in graph.edges_of(node) {
+            let slot = &mut filled[edge.target as usize];
+            named_by[*slot as usize] = node;
+            *slot += 1;
         }
     }
-    // Terminates because a key is enqueued once at the start and once per removal, and removals
+    // Terminates because a node is enqueued once at the start and once per removal, and removals
     // are bounded by the member count.
-    let mut queue: Vec<Arc<str>> = members.iter().map(Arc::clone).collect();
-    while let Some(key) = queue.pop() {
-        if !members.contains(&key) {
+    let mut queue: Vec<u32> = graph.all();
+    while let Some(node) = queue.pop() {
+        if !members[node as usize] {
             continue;
         }
-        if body_of(parsed, &key).is_some_and(|body| names_only(body, &members)) {
+        if graph.names_only(node, &members, &is_reference_combination) {
             continue;
         }
-        members.remove(&key);
-        if let Some(dependents) = named_by.get(&key) {
-            queue.extend(dependents.iter().map(Arc::clone));
-        }
+        members[node as usize] = false;
+        queue.extend_from_slice(
+            &named_by[first_namer[node as usize] as usize..first_namer[node as usize + 1] as usize],
+        );
     }
-    members
+    graph.keys_of((0..to_id(graph.len())).filter(|node| members[*node as usize]))
 }
 
 /// Whether a body on a reference cycle inverts its operand.
-fn inverts_on_a_cycle(
-    parsed: &ParseOutput,
-    edges: &ReferenceEdges,
-    components: &[Vec<Arc<str>>],
-) -> bool {
+fn inverts_on_a_cycle(graph: &ReferenceGraph<'_>, components: &Components) -> bool {
     components
         .iter()
-        .filter(|component| is_cyclic(component, edges))
+        .filter(|component| graph.is_cyclic(component, Edges::All))
         .flatten()
-        .any(|key| body_of(parsed, key).is_some_and(inverts))
+        .any(|node| inverts(graph.bodies[*node as usize]))
 }
 
 fn inverts(schema: &Schema) -> bool {
@@ -844,14 +1162,13 @@ fn inverts(schema: &Schema) -> bool {
     }
 }
 
-/// Whether `schema` is built solely from references into `members`.
-fn names_only(schema: &Schema, members: &AHashSet<Arc<str>>) -> bool {
+/// Whether `schema` is built solely from references, under `allOf` and `anyOf`.
+fn is_reference_combination(schema: &Schema) -> bool {
     match schema.kind() {
-        SchemaKind::Reference(uri) => members.contains(uri.as_ref()),
-        SchemaKind::AllOf(branches) | SchemaKind::AnyOf(branches) => branches
-            .as_slice()
-            .iter()
-            .all(|branch| names_only(branch, members)),
+        SchemaKind::Reference(_) => true,
+        SchemaKind::AllOf(branches) | SchemaKind::AnyOf(branches) => {
+            branches.as_slice().iter().all(is_reference_combination)
+        }
         // `not` and `oneOf` invert their operand, so a cycle through one has no fixed point at all.
         SchemaKind::Not(_)
         | SchemaKind::OneOf(_)
@@ -882,17 +1199,12 @@ fn names_only(schema: &Schema, members: &AHashSet<Arc<str>>) -> bool {
 /// hypothesis includes `proven` beside the assumptions under test.
 fn resolve_empty_definitions<E>(
     parsed: &ParseOutput,
-    edges: &ReferenceEdges,
-    components: &[Vec<Arc<str>>],
+    graph: &ReferenceGraph<'_>,
+    components: &Components,
     parse: &impl Fn(&Assumptions, Pruning) -> Result<Option<ParseOutput>, E>,
     proven: &Assumptions,
 ) -> Result<AHashSet<Arc<str>>, E> {
-    // `reference_to_definition` is the only producer of `Reference`, so without one there is no
-    // graph, no cycle, and nothing to prove.
-    if !parsed.has_references {
-        return Ok(AHashSet::default());
-    }
-    let mut assumed = guarded_members_of(edges, components);
+    let mut assumed = guarded_members_of(graph, components);
     // A target resolved as `true` cannot also be resolved as `false`: `reference_to_definition`
     // reads one set before the other, so an overlap would silently pick a winner.
     assumed.retain(|key| !proven.accepts_all.contains(key));
@@ -1169,13 +1481,11 @@ mod tests {
 
     // The graph the pass sees, built from the parse rather than the emitted form, so a fixture
     // does not have to be one the pass leaves alone.
-    fn edges_of(schema: &Value) -> ReferenceEdges {
-        let parsed = parsed_of(schema);
-        reference_edges(&parsed.root, &parsed.definitions)
-    }
-
     fn guarded(schema: &Value) -> Vec<String> {
-        let mut names: Vec<String> = guarded_members(&edges_of(schema))
+        let parsed = parsed_of(schema);
+        let graph =
+            ReferenceGraph::over(&parsed.root, &parsed.definitions, &KnownTargets::default());
+        let mut names: Vec<String> = guarded_members_of(&graph, &graph.components())
             .iter()
             .map(ToString::to_string)
             .collect();

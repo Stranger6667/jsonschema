@@ -3821,6 +3821,23 @@ fn prepared_openapi_document_leaves_out_the_schema_objects_that_fail(schema: &Va
     );
 }
 
+// `NoForm` has no canonical form, so the cycle through `Alias` and `Union` reads a schema left out
+// of it, and `not` of that cycle accepts `{"a": 1}`.
+#[test]
+fn prepared_openapi_document_keeps_a_recursive_union_with_a_branch_left_out() {
+    let document = openapi_with_schemas(&json!({
+        "NoForm": {"dependencies": {}, "unevaluatedProperties": false},
+        "Alias": {"$ref": "#/components/schemas/Union"},
+        "Union": {"anyOf": [
+            {"$ref": "#/components/schemas/Alias"},
+            {"$ref": "#/components/schemas/NoForm"}
+        ]},
+        "Negated": {"not": {"$ref": "#/components/schemas/Alias"}}
+    }));
+    let prepared = options().prepare_openapi(&document).expect("prepares");
+    assert_eq!(prepared.unsatisfiable(), BTreeMap::new());
+}
+
 #[test_case(&reading_item(&json!({"$dynamicRef": "#T", "type": "integer"}), &["item", "strings"]); "a dynamic reference accepting values in the first of two dynamic scopes")]
 #[test_case(&reading_item(&json!({"$dynamicRef": "#T", "type": "integer"}), &["strings", "item"]); "a dynamic reference accepting values in the second of two dynamic scopes")]
 #[test_case(&reading_tree(&["tree", "never"]); "a recursive reference accepting values in the first of two dynamic scopes")]

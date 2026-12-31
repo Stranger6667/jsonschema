@@ -18,10 +18,9 @@ use referencing::Draft;
 
 use crate::{
     canonical::{
-        emptiness::{self, Position},
+        emptiness,
         ir::{Schema, StringFormat},
         schema::DefinitionMap,
-        ROOT_DEFINITION_KEY,
     },
     compiler::formats_are_assertions_by_default,
     keywords::format::BuiltinFormat,
@@ -572,7 +571,7 @@ impl CanonicalizationContext {
             return false;
         };
         self.guarded
-            .get_or_init(|| guarded_targets(definitions))
+            .get_or_init(|| emptiness::guarded_targets(definitions))
             .contains(uri)
     }
 
@@ -1031,29 +1030,6 @@ impl Drop for Held<'_> {
     }
 }
 
-/// The targets of `definitions` every cycle through which passes a consuming position.
-///
-/// `#` names a root the map does not hold, so a cycle through it is invisible here. The root is
-/// taken to name every target in place, which leaves out any target reaching `#` in place.
-fn guarded_targets(definitions: &DefinitionMap) -> AHashSet<Arc<str>> {
-    let mut edges = emptiness::reference_edges(&Schema::truthy(), definitions);
-    let root = edges
-        .get_mut(ROOT_DEFINITION_KEY)
-        .expect("the graph holds the root");
-    *root = root
-        .iter()
-        .cloned()
-        .chain(
-            definitions
-                .keys()
-                .map(|uri| (Arc::clone(uri), Position::InPlace)),
-        )
-        .collect();
-    let mut guarded = emptiness::guarded_members(&edges);
-    guarded.remove(ROOT_DEFINITION_KEY);
-    guarded
-}
-
 fn intersection_key(left: Schema, right: Schema) -> (Schema, Schema) {
     match left.cached_hash().cmp(&right.cached_hash()) {
         Ordering::Greater => (right, left),
@@ -1143,7 +1119,7 @@ mod tests {
             .expect("the fixture parses")
             .0
             .expect("the fixture is modeled");
-        let mut names: Vec<String> = guarded_targets(&parsed.definitions)
+        let mut names: Vec<String> = emptiness::guarded_targets(&parsed.definitions)
             .iter()
             .map(ToString::to_string)
             .collect();
