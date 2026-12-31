@@ -52,9 +52,9 @@ pub fn to_standard_regex(pattern: &str) -> Result<Cow<'_, str>, ()> {
 }
 
 fn translate(pattern: &str, ascii_word_boundaries: bool) -> Result<Cow<'_, str>, ()> {
-    let mut pattern = match surrogates::rewrite_surrogate_escapes(pattern) {
-        Cow::Borrowed(pattern) => escape_class_set_syntax(pattern),
-        Cow::Owned(written) => Cow::Owned(escape_class_set_syntax(&written).into_owned()),
+    let pattern = match surrogates::rewrite_surrogate_escapes(pattern) {
+        Cow::Borrowed(pattern) => write_for_parser(pattern),
+        Cow::Owned(written) => Cow::Owned(write_for_parser(&written).into_owned()),
     };
     let mut backtracking: Option<Backtracking> = None;
     let ast = loop {
@@ -67,21 +67,6 @@ fn translate(pattern: &str, ascii_word_boundaries: bool) -> Result<Cow<'_, str>,
             Ok(ast) => break ast,
             Err(error) => error,
         };
-        if let Some((span, character)) = character_escape(&error) {
-            match pattern {
-                Cow::Borrowed(source) => {
-                    let prefix = &source[..span.start];
-                    let suffix = &source[span.end..];
-                    pattern = Cow::Owned(format!("{prefix}{character}{suffix}"));
-                }
-                Cow::Owned(ref mut buffer) => {
-                    let mut char_buffer = [0; 4];
-                    buffer.replace_range(span, character.encode_utf8(&mut char_buffer));
-                }
-            }
-            backtracking = None;
-            continue;
-        }
         if backtracking.is_none() {
             backtracking = Backtracking::new(&pattern);
             if backtracking.is_some() {
@@ -105,31 +90,6 @@ fn translate(pattern: &str, ascii_word_boundaries: bool) -> Result<Cow<'_, str>,
         Ecma262Translator::new(pattern, edits, lookarounds, ascii_word_boundaries),
     )
     .map_err(|_| ())
-}
-
-/// The bytes of an ECMA 262 character escape the parser rejects, and the character it stands for.
-fn character_escape(error: &ast::Error) -> Option<(Range<usize>, char)> {
-    let Span { start, end } = error.span();
-    let source = error.pattern();
-    match (error.kind(), &source[start.offset..end.offset]) {
-        (ErrorKind::EscapeUnrecognized, r"\c") => {
-            let letter = source[end.offset..]
-                .chars()
-                .next()
-                .filter(char::is_ascii_alphabetic)?;
-            Some((start.offset..end.offset + 1, ((letter as u8) % 32) as char))
-        }
-        // `\0` followed by a digit is not ECMA 262, so the engine is left to reject it.
-        (ErrorKind::UnsupportedBackreference, r"\0")
-            if !source[end.offset..].starts_with(|c: char| c.is_ascii_digit()) =>
-        {
-            Some((start.offset..end.offset, '\0'))
-        }
-        (ErrorKind::ClassEscapeInvalid | ErrorKind::ClassRangeLiteral, r"\b") => {
-            Some((start.offset..end.offset, '\x08'))
-        }
-        _ => None,
-    }
 }
 
 /// A pattern holding lookarounds, named groups or backreferences, which the regex parser rejects
@@ -216,9 +176,29 @@ impl ClassState {
     }
 }
 
-/// `pattern` with each class written for the Rust parser: the characters it reads as class set
-/// operators escaped, and an empty class, which it rejects, written as one it reads alike.
-fn escape_class_set_syntax(pattern: &str) -> Cow<'_, str> {
+/// The characters `\cA` to `\cZ` stand for.
+const CONTROL_CHARACTERS: &str = "\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\
+                                  \x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a";
+
+/// The character an ECMA 262 escape the Rust parser rejects stands for, and the length of the
+/// escape after its backslash. `escaped` starts there.
+fn character_escape(escaped: &str, in_class: bool) -> Option<(&'static str, usize)> {
+    match escaped.as_bytes() {
+        [b'c', letter, ..] if letter.is_ascii_alphabetic() => {
+            let index = usize::from(letter % 32);
+            Some((&CONTROL_CHARACTERS[index - 1..index], 2))
+        }
+        // `\0` followed by a digit is not ECMA 262, so the engine is left to reject it.
+        [b'0', digit, ..] if digit.is_ascii_digit() => None,
+        [b'0', ..] => Some(("\0", 1)),
+        [b'b', ..] if in_class => Some(("\x08", 1)),
+        _ => None,
+    }
+}
+
+/// `pattern` written for the Rust parser: the characters it reads as class set operators escaped,
+/// and an empty class or a character escape it rejects written as one it reads alike.
+fn write_for_parser(pattern: &str) -> Cow<'_, str> {
     // Each insertion (an empty range) or replacement, in pattern order.
     let mut edits: Vec<(Range<usize>, &str)> = Vec::new();
     let escape = |offset: usize| (offset..offset, r"\");
@@ -233,6 +213,9 @@ fn escape_class_set_syntax(pattern: &str) -> Cow<'_, str> {
     while let Some((offset, c)) = chars.next() {
         if escaped {
             escaped = false;
+            if let Some((character, length)) = character_escape(&pattern[offset..], in_class) {
+                edits.push((offset - 1..offset + length, character));
+            }
             if in_class {
                 class_empty = false;
                 class_state.consume_atom();
@@ -947,6 +930,7 @@ mod tests {
     #[test_case(r"(?<!\d)\w(?=\s)", r"(?<![0-9])[A-Za-z0-9_](?=[\x{9}-\x{d}\x{20}-\x{20}\x{a0}-\x{a0}\x{1680}-\x{1680}\x{2000}-\x{200a}\x{2028}-\x{2029}\x{202f}-\x{202f}\x{205f}-\x{205f}\x{3000}-\x{3000}\x{feff}-\x{feff}])"; "class escapes in lookarounds")]
     #[test_case(r"\cA(?=\w)", "\u{1}(?=[A-Za-z0-9_])"; "control escape before a lookahead")]
     #[test_case(r"(?=\w)\cA", "(?=[A-Za-z0-9_])\u{1}"; "control escape after a lookahead")]
+    #[test_case(r"(?=])\cA", "(?=])\u{1}"; "control escape after a lookahead holding a closing bracket")]
     #[test_case(r"(?i)(?=a)\d", r"(?i)(?=a)\d"; "lookahead outside ecma 262 is left as written")]
     #[test_case(r"(?:(?:)(?:))+a", r"(?:(?:)(?:))a"; "repeated sequence of empty groups")]
     fn test_ecma262_to_rust_regex(input: &str, expected: &str) {

@@ -8,6 +8,7 @@
 
 - Building a validator up to 7% faster, most for schemas with many keywords.
 - Building a validator up to 2% faster for schemas with `enum`.
+- Building a validator for a `pattern` with many control character escapes, such as `\cA`, in time proportional to its length instead of the square of that length.
 - Building a validator up to 3x faster for schemas with `unevaluatedProperties` or `unevaluatedItems` and definitions that refer to each other in a loop.
 - Building a validator up to 8% faster for small schemas.
 
@@ -40,6 +41,7 @@
 - Schemas with a non-string in a `required` of two names behind a reference building without an error when `properties` is also present.
 - Built-in `properties` and `patternProperties` applied beside `additionalProperties` when a custom keyword replaces them.
 - `hostname` accepting Punycode labels that decode to a label with `--` in the 3rd and 4th positions, such as `xn--aa---o47jg78q`, in Draft 7 and later.
+- Valid `pattern` with a lookaround, an unescaped `]` and a control character escape, such as `(?=])\cA`, rejected as an invalid regular expression.
 - Valid objects rejected when a `required` behind a `$ref` lists the same name twice.
 
 #### Recursive schemas and instances
