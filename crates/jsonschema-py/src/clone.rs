@@ -5,17 +5,18 @@ use pyo3::{
 };
 
 use crate::{
-    ser::{dict_len, pylist_get_item, pylist_len, RECURSION_LIMIT},
+    ser::{dict_len, pylist_get_item, pylist_len, pytuple_get_item, pytuple_len, RECURSION_LIMIT},
     types,
 };
 
 /// Deep-clone a JSON-compatible Python object.
 ///
-/// `dict`, its subclasses and `list` are copied. All other values (str, int, float, bool, None)
-/// are shared by reference — they are immutable and safe to reuse.
+/// `dict`, its subclasses and `list` are copied, and so is a `tuple` that contains any of them.
+/// All other values (str, int, float, bool, None) are shared by reference — they are immutable and
+/// safe to reuse.
 ///
 /// Dict subclasses (e.g. `CaseInsensitiveDict`) are cloned into plain `dict`.
-/// List subclasses and all other types are treated as immutable (incref + return).
+/// List and tuple subclasses and all other types are treated as immutable (incref + return).
 ///
 /// # Safety
 /// Caller must hold the GIL.
@@ -60,6 +61,9 @@ pub(crate) unsafe fn clone_impl(
     if object_type == unsafe { types::LIST_TYPE } {
         return clone_list(object, depth + 1);
     }
+    if object_type == unsafe { types::TUPLE_TYPE } {
+        return clone_tuple(object, depth + 1);
+    }
 
     // Dict subclass fallback (e.g. CaseInsensitiveDict from requests).
     // Rare in practice; cloned into a plain dict.
@@ -67,7 +71,7 @@ pub(crate) unsafe fn clone_impl(
         return clone_dict(object, depth + 1);
     }
 
-    // Everything else (tuple, custom objects, etc.) — treated as immutable.
+    // Everything else (tuple subclasses, custom objects, etc.) — treated as immutable.
     ffi::Py_IncRef(object);
     Ok(object)
 }
@@ -75,7 +79,7 @@ pub(crate) unsafe fn clone_impl(
 /// Clone a Python dict into a new plain dict.
 ///
 /// Start with a shallow `PyDict_Copy` and only recurse for nested containers
-/// (`dict`, `list`, dict subclasses). Leaf values stay as-is from the shallow copy.
+/// (`dict`, `list`, `tuple`, dict subclasses). Leaf values stay as-is from the shallow copy.
 ///
 /// `PyDict_SetItem` increments the ref count of both key and value, so we
 /// DECREF the owned `cloned_value` after the insert.
@@ -114,7 +118,7 @@ unsafe fn clone_dict(object: *mut ffi::PyObject, depth: u8) -> PyResult<*mut ffi
         {
             false
         } else {
-            PyType_IsSubtype(value_type, types::DICT_TYPE) != 0
+            value_type == types::TUPLE_TYPE || PyType_IsSubtype(value_type, types::DICT_TYPE) != 0
         };
 
         if !needs_deep_clone {
@@ -144,7 +148,7 @@ unsafe fn clone_dict(object: *mut ffi::PyObject, depth: u8) -> PyResult<*mut ffi
 /// Clone a Python list into a new list of the same length.
 ///
 /// Start with a shallow `PyList_GetSlice` copy and only recurse for nested
-/// containers (`dict`, `list`, dict subclasses). Leaf values stay as-is from
+/// containers (`dict`, `list`, `tuple`, dict subclasses). Leaf values stay as-is from
 /// the shallow copy.
 ///
 /// `PyList_SetItem` *steals* the reference — no DECREF needed after the call.
@@ -175,7 +179,7 @@ unsafe fn clone_list(object: *mut ffi::PyObject, depth: u8) -> PyResult<*mut ffi
         {
             false
         } else {
-            PyType_IsSubtype(item_type, types::DICT_TYPE) != 0
+            item_type == types::TUPLE_TYPE || PyType_IsSubtype(item_type, types::DICT_TYPE) != 0
         };
 
         if !needs_deep_clone {
@@ -201,13 +205,58 @@ unsafe fn clone_list(object: *mut ffi::PyObject, depth: u8) -> PyResult<*mut ffi
     Ok(output)
 }
 
+/// Clone a Python tuple, or return the same one if none of its items needs a copy.
+///
+/// `PyTuple_SetItem` *steals* the reference, so no DECREF is needed after the call.
+unsafe fn clone_tuple(object: *mut ffi::PyObject, depth: u8) -> PyResult<*mut ffi::PyObject> {
+    let size = pytuple_len(object) as ffi::Py_ssize_t;
+    // Null until the first item that differs from the original.
+    let mut output: *mut ffi::PyObject = std::ptr::null_mut();
+
+    for i in 0..size {
+        let item = pytuple_get_item(object, i);
+        let cloned = match clone_impl(item, depth) {
+            Ok(cloned) => cloned,
+            Err(e) => {
+                ffi::Py_XDECREF(output);
+                return Err(e);
+            }
+        };
+
+        if output.is_null() {
+            if cloned == item {
+                ffi::Py_DECREF(cloned);
+                continue;
+            }
+            output = ffi::PyTuple_New(size);
+            if output.is_null() {
+                ffi::Py_DECREF(cloned);
+                return Err(exceptions::PyValueError::new_err("Failed to copy tuple"));
+            }
+            for shared_index in 0..i {
+                let shared = pytuple_get_item(object, shared_index);
+                ffi::Py_INCREF(shared);
+                ffi::PyTuple_SetItem(output, shared_index, shared);
+            }
+        }
+        // A new tuple and an index within its size, so this cannot fail.
+        ffi::PyTuple_SetItem(output, i, cloned);
+    }
+
+    if output.is_null() {
+        ffi::Py_INCREF(object);
+        return Ok(object);
+    }
+    Ok(output)
+}
+
 /// clone(object)
 ///
 /// Deep-clone a JSON-compatible Python object.
 ///
-/// ``dict``, its subclasses and ``list`` are copied; dict subclasses (e.g.
-/// ``CaseInsensitiveDict``) become plain ``dict``. All other values are shared by
-/// reference.
+/// ``dict``, its subclasses and ``list`` are copied, also inside a ``tuple``; dict
+/// subclasses (e.g. ``CaseInsensitiveDict``) become plain ``dict``. All other values
+/// are shared by reference.
 ///
 /// Faster than ``copy.deepcopy`` for JSON Schema documents.
 ///
