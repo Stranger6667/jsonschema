@@ -705,7 +705,7 @@ impl Replacement for ReadTargets<'_> {
     // left in place keeps the `oneOf` as written.
     fn one_of(&self, branches: Vec<Schema>) -> Schema {
         let expanded = match self.ctx.definitions() {
-            Some(definitions) if !branches.iter().any(algebra::contains_reference) => {
+            Some(definitions) if !branches.iter().any(Schema::contains_reference) => {
                 let (expanded, inexact) = self
                     .ctx
                     .probe(|| algebra::concrete_one_of(branches.clone(), definitions, self.ctx));

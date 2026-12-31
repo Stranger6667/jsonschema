@@ -1478,7 +1478,7 @@ impl<'a, 'b> ParseState<'a, 'b> {
         keep: KeepParts,
     ) {
         let holds_reference =
-            !matches!(result.kind(), SchemaKind::False) && algebra::contains_reference(result);
+            !matches!(result.kind(), SchemaKind::False) && result.contains_reference();
         if holds_reference {
             self.notes.with_reference.push((node, result.clone()));
         }

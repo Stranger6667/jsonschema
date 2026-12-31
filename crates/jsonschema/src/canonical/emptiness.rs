@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::canonical::{
     context::CanonicalizationContext,
-    ir::{BoundCardinality, ObjectViolation, Schema, SchemaKind},
+    ir::{BoundCardinality, Nodes, ObjectViolation, Schema, SchemaKind},
     parse::{self, Assumptions, ParseOutput, Pruning},
     schema::DefinitionMap,
     CanonicalizationError, ROOT_DEFINITION_KEY,
@@ -22,7 +22,7 @@ use crate::canonical::{
 ///
 /// A purely [`Position::InPlace`] cycle is ill-founded: what it accepts depends on the validator,
 /// so it must never be assumed empty.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) enum Position {
     /// Evaluated against the same instance: `allOf`, `anyOf`, `oneOf`, `not`, a bare `$ref`.
     InPlace,
@@ -44,62 +44,92 @@ pub(crate) fn reads_root(definitions: &DefinitionMap) -> bool {
 /// Every reference written inside `schema`, paired with the position it occupies.
 ///
 /// `position` is `schema`'s own; once a walk enters a leaf's children it stays
-/// [`Position::Consuming`].
+/// [`Position::Consuming`]. A node under several parents is read once for each position.
 pub(crate) fn collect_classified_references<'a>(
     schema: &'a Schema,
     position: Position,
     out: &mut Vec<(&'a Arc<str>, Position)>,
 ) {
+    // No path below a node leads back to it, so the first one is not looked up.
+    if schema.contains_reference() {
+        collect_references_below(schema, position, out, &mut None);
+    }
+}
+
+/// `seen` holds the nodes already read, each with the position it was read at.
+fn collect_references_once<'a>(
+    schema: &'a Schema,
+    position: Position,
+    out: &mut Vec<(&'a Arc<str>, Position)>,
+    seen: &mut Option<AHashSet<(usize, Position)>>,
+) {
+    if !schema.contains_reference()
+        || (schema.recurs()
+            && !seen
+                .get_or_insert_with(AHashSet::new)
+                .insert((schema.address(), position)))
+    {
+        return;
+    }
+    collect_references_below(schema, position, out, seen);
+}
+
+fn collect_references_below<'a>(
+    schema: &'a Schema,
+    position: Position,
+    out: &mut Vec<(&'a Arc<str>, Position)>,
+    seen: &mut Option<AHashSet<(usize, Position)>>,
+) {
     match schema.kind() {
         SchemaKind::Reference(uri) => out.push((uri, position)),
         SchemaKind::Not(inner) | SchemaKind::TypedGroup { body: inner, .. } => {
-            collect_classified_references(inner, position, out);
+            collect_references_once(inner, position, out, seen);
         }
         SchemaKind::AllOf(branches) | SchemaKind::AnyOf(branches) => {
             for branch in branches.as_slice() {
-                collect_classified_references(branch, position, out);
+                collect_references_once(branch, position, out, seen);
             }
         }
         SchemaKind::OneOf(branches) => {
             for branch in branches {
-                collect_classified_references(branch, position, out);
+                collect_references_once(branch, position, out, seen);
             }
         }
         SchemaKind::Array(leaf) => {
             let leaf = leaf.get();
             for schema in &leaf.prefix {
-                collect_classified_references(schema, Position::Consuming, out);
+                collect_references_once(schema, Position::Consuming, out, seen);
             }
             if let Some(schema) = &leaf.items {
-                collect_classified_references(schema, Position::Consuming, out);
+                collect_references_once(schema, Position::Consuming, out, seen);
             }
             for contains in &leaf.contains {
-                collect_classified_references(&contains.schema, Position::Consuming, out);
+                collect_references_once(&contains.schema, Position::Consuming, out, seen);
             }
         }
         SchemaKind::Object(leaf) => {
             let leaf = leaf.get();
             // A property name is smaller than the object holding it, so it consumes structure.
             if let Some(schema) = &leaf.property_names {
-                collect_classified_references(schema, Position::Consuming, out);
+                collect_references_once(schema, Position::Consuming, out, seen);
             }
             for schema in leaf.properties.values() {
-                collect_classified_references(schema, Position::Consuming, out);
+                collect_references_once(schema, Position::Consuming, out, seen);
             }
             for schema in leaf.pattern_properties.values() {
-                collect_classified_references(schema, Position::Consuming, out);
+                collect_references_once(schema, Position::Consuming, out, seen);
             }
             if let Some(schema) = &leaf.additional {
-                collect_classified_references(schema, Position::Consuming, out);
+                collect_references_once(schema, Position::Consuming, out, seen);
             }
             for violation in &leaf.violations {
                 match violation {
                     ObjectViolation::NameFails(schema)
                     | ObjectViolation::PatternValueFails { schema, .. } => {
-                        collect_classified_references(schema, Position::Consuming, out);
+                        collect_references_once(schema, Position::Consuming, out, seen);
                     }
                     ObjectViolation::UndeclaredValueFails { additional, .. } => {
-                        collect_classified_references(additional, Position::Consuming, out);
+                        collect_references_once(additional, Position::Consuming, out, seen);
                     }
                 }
             }
@@ -1123,34 +1153,17 @@ fn inverts_on_a_cycle(graph: &ReferenceGraph<'_>, components: &Components) -> bo
 }
 
 fn inverts(schema: &Schema) -> bool {
-    match schema.kind() {
+    Nodes::of(schema).any(|node| match node.kind() {
         SchemaKind::Not(_) | SchemaKind::OneOf(_) => true,
-        SchemaKind::TypedGroup { body, .. } => inverts(body),
-        SchemaKind::AllOf(branches) | SchemaKind::AnyOf(branches) => {
-            branches.as_slice().iter().any(inverts)
-        }
-        SchemaKind::Array(leaf) => {
-            let leaf = leaf.get();
-            leaf.prefix.iter().any(inverts)
-                || leaf.items.as_ref().is_some_and(inverts)
-                || leaf
-                    .contains
-                    .iter()
-                    .any(|contains| inverts(&contains.schema))
-        }
-        SchemaKind::Object(leaf) => {
-            let leaf = leaf.get();
-            // `NameFails(S)` is `not(for every key, S(key))`: widening `S` narrows it, whatever
-            // `S` holds, so any violation requirement at all inverts, not only one whose own body
-            // does.
-            leaf.property_names.as_ref().is_some_and(inverts)
-                || leaf.properties.values().any(inverts)
-                || leaf.pattern_properties.values().any(inverts)
-                || leaf.additional.as_ref().is_some_and(inverts)
-                || !leaf.violations.is_empty()
-        }
-        SchemaKind::Reference(_)
+        // `NameFails(S)` is `not(for every key, S(key))`: widening `S` narrows it, whatever `S`
+        // holds, so any violation requirement at all inverts, not only one whose own body does.
+        SchemaKind::Object(leaf) => !leaf.get().violations.is_empty(),
+        SchemaKind::TypedGroup { .. }
+        | SchemaKind::AllOf(_)
+        | SchemaKind::AnyOf(_)
+        | SchemaKind::Array(_)
         | SchemaKind::MultiType(_)
+        | SchemaKind::Reference(_)
         | SchemaKind::String(_)
         | SchemaKind::Integer(_)
         | SchemaKind::Number(_)
@@ -1159,7 +1172,7 @@ fn inverts(schema: &Schema) -> bool {
         | SchemaKind::True
         | SchemaKind::False
         | SchemaKind::Raw(_) => false,
-    }
+    })
 }
 
 /// Whether `schema` is built solely from references, under `allOf` and `anyOf`.

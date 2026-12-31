@@ -873,6 +873,18 @@
     ]
   },
   {
+    "description": "ir: several rational divisors merge the same way in any order",
+    "schemas": [
+      {"allOf": [{"type": "number", "multipleOf": 0.5}, {"type": "number", "multipleOf": 0.123456789}, {"type": "number", "multipleOf": 0.75}, {"type": "number", "multipleOf": 1}]},
+      {"allOf": [{"type": "number", "multipleOf": 1}, {"type": "number", "multipleOf": 0.75}, {"type": "number", "multipleOf": 0.123456789}, {"type": "number", "multipleOf": 0.5}]}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "integer", "multipleOf": 30864197.25},
+    "tests": [
+      {"data": 123456789, "valid": true},
+      {"data": 3, "valid": false}
+    ]
+  },
+  {
     "description": "ir: the same rational divisor on both sides is kept once",
     "schema": {"allOf": [{"type": "number", "multipleOf": 0.5}, {"type": "number", "multipleOf": 0.5}]},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "number", "multipleOf": 0.5},

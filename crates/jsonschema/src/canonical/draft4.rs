@@ -8,10 +8,9 @@ use crate::{
     canonical::{
         algebra,
         context::CanonicalizationContext,
-        emit,
         ir::{
             type_set_schema, BoundInteger, BoundNumber, BoundRational, Divisors, IntegerLeaf,
-            NumberLeaf, Schema, SchemaKind,
+            Nodes, NumberLeaf, Schema, SchemaKind,
         },
         rename::{self, Replacement},
     },
@@ -60,14 +59,7 @@ pub(crate) fn tells_integers_apart(kind: &SchemaKind) -> bool {
 
 /// Whether `schema` or anything below it tells `1` from `1.0`.
 pub(crate) fn tells_integers_apart_anywhere(schema: &Schema) -> bool {
-    let mut pending = vec![schema];
-    while let Some(schema) = pending.pop() {
-        if tells_integers_apart(schema.kind()) {
-            return true;
-        }
-        emit::list_subschemas(schema.kind(), &mut pending);
-    }
-    false
+    Nodes::of(schema).any(|node| tells_integers_apart(node.kind()))
 }
 
 struct IntegersAsNumbers<'a> {

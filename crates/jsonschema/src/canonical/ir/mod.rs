@@ -21,6 +21,7 @@ mod bound_rational;
 mod constructors;
 mod divisors;
 mod integer_leaves;
+mod nodes;
 mod number_leaves;
 mod object_leaves;
 mod property_map;
@@ -36,6 +37,7 @@ pub(crate) use bound_rational::BoundRational;
 pub(crate) use constructors::{canonicalize_value_set, type_set_schema, typed_group};
 pub(crate) use divisors::{Divisors, ExcludedDivisors};
 pub(crate) use integer_leaves::IntegerLeaves;
+pub(crate) use nodes::{NodeResults, NodeSharing, Nodes};
 pub(crate) use number_leaves::NumberLeaves;
 pub(crate) use object_leaves::ObjectLeaves;
 pub(crate) use property_map::PropertyMap;
@@ -226,18 +228,62 @@ thread_local! {
 }
 
 /// Reference-counted canonical IR handle, passed throughout canonicalization.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone)]
 pub(crate) struct Schema(Arc<SchemaData>);
+
+impl PartialEq for Schema {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+            || (self.0.hash == other.0.hash && nodes::equal_below(self, other))
+    }
+}
+
+impl Eq for Schema {}
+
+impl Hash for Schema {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u64(self.0.hash);
+    }
+}
+
+impl PartialOrd for Schema {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Schema {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // Equal nodes are passed over whole, so only the first differing path is walked.
+        if self == other {
+            return Ordering::Equal;
+        }
+        self.0.kind.cmp(&other.0.kind)
+    }
+}
 
 impl Schema {
     #[must_use]
     pub(crate) fn new(kind: SchemaKind) -> Self {
+        Self::normalized_in(kind, 0)
+    }
+
+    fn normalized_in(kind: SchemaKind, generation: u64) -> Self {
         let hash = structural_hash(&kind);
-        Self(Arc::new(SchemaData {
+        let mut contains_reference = matches!(kind, SchemaKind::Reference(_));
+        let mut compares_whole = kind.compares_own_keywords_whole();
+        kind.each_subschema(|subschema| {
+            contains_reference |= subschema.contains_reference();
+            compares_whole &= subschema.0.compares_whole;
+        });
+        nodes::node_for(SchemaData {
             kind,
             hash,
-            normal_in: 0,
-        }))
+            normal_in: generation,
+            contains_reference,
+            compares_whole,
+        })
     }
 
     /// The node for an object leaf already in normal form under the context of `generation`:
@@ -245,13 +291,7 @@ impl Schema {
     /// further.
     #[must_use]
     pub(crate) fn normal_object(leaf: NonEmpty<ObjectLeaf>, generation: u64) -> Self {
-        let kind = SchemaKind::Object(leaf);
-        let hash = structural_hash(&kind);
-        Self(Arc::new(SchemaData {
-            kind,
-            hash,
-            normal_in: generation,
-        }))
+        Self::normalized_in(SchemaKind::Object(leaf), generation)
     }
 
     /// Whether this node came from [`Schema::normal_object`] under the context of `generation`.
@@ -286,6 +326,18 @@ impl Schema {
     #[must_use]
     pub(crate) fn cached_hash(&self) -> u64 {
         self.0.hash
+    }
+
+    /// Whether this node is a reference or holds one at any depth.
+    #[inline]
+    #[must_use]
+    pub(crate) fn contains_reference(&self) -> bool {
+        self.0.contains_reference
+    }
+
+    /// How many handles there are to this node.
+    fn holders(&self) -> usize {
+        Arc::strong_count(&self.0)
     }
 
     /// Where the node lives. Two handles share it only when they are the same node.
@@ -1101,35 +1153,11 @@ struct SchemaData {
     /// The context generation [`Schema::normal_object`] built this node under, zero for any other
     /// node. Equality and hashing ignore it.
     normal_in: u64,
-}
-
-impl PartialEq for SchemaData {
-    fn eq(&self, other: &Self) -> bool {
-        self.hash == other.hash && self.kind == other.kind
-    }
-}
-
-impl Eq for SchemaData {}
-
-impl PartialOrd for SchemaData {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for SchemaData {
-    fn cmp(&self, other: &Self) -> Ordering {
-        if std::ptr::eq(self, other) {
-            return Ordering::Equal;
-        }
-        self.kind.cmp(&other.kind)
-    }
-}
-
-impl Hash for SchemaData {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        state.write_u64(self.hash);
-    }
+    /// Whether the kind is a reference or a subschema contains one.
+    contains_reference: bool,
+    /// Whether equality reads everything this node and its subschemas hold, so that any equal node
+    /// can stand for it.
+    compares_whole: bool,
 }
 
 // Hashes the variant plus each child's cached hash - O(direct children), not the whole subtree.

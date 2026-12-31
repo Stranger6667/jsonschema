@@ -13,10 +13,10 @@ use std::{
 use ahash::{AHashMap, AHashSet};
 
 use crate::canonical::{
-    algebra, emptiness,
+    emptiness,
     ir::{
-        ArrayLeaf, AtLeastTwo, ContainsConstraint, NonEmpty, ObjectLeaf, ObjectViolation,
-        PropertyMap, Schema, SchemaKind,
+        ArrayLeaf, AtLeastTwo, ContainsConstraint, NodeResults, NonEmpty, ObjectLeaf,
+        ObjectViolation, PropertyMap, Schema, SchemaKind,
     },
     schema::DefinitionMap,
     ROOT_DEFINITION_KEY,
@@ -99,24 +99,54 @@ impl Replacement for Renamed<'_> {
 /// `schema` with each reference replaced by what `replacement` returns for it. A reference it
 /// returns `None` for stays as is.
 pub(crate) fn replace_references(schema: &Schema, replacement: &dyn Replacement) -> Schema {
+    // No path below a node leads back to it, so the first one is not looked up.
+    replace_node(
+        schema,
+        &mut ReplacementWalk {
+            replacement,
+            replaced: NodeResults::new(),
+        },
+    )
+}
+
+struct ReplacementWalk<'a> {
+    replacement: &'a dyn Replacement,
+    /// What each node the walk can come to again was replaced by.
+    replaced: NodeResults<Schema>,
+}
+
+impl ReplacementWalk<'_> {
+    fn replace(&mut self, schema: &Schema) -> Schema {
+        if !schema.recurs() {
+            return replace_node(schema, self);
+        }
+        if let Some(known) = self.replaced.get(schema) {
+            return known.clone();
+        }
+        let replaced = replace_node(schema, self);
+        self.replaced.remember(schema, replaced.clone());
+        replaced
+    }
+}
+
+fn replace_node(schema: &Schema, walk: &mut ReplacementWalk<'_>) -> Schema {
+    let replacement = walk.replacement;
     match schema.kind() {
         SchemaKind::Reference(uri) => replacement.reference(uri).unwrap_or_else(|| schema.clone()),
-        SchemaKind::Not(inner) => rebuilt(schema, inner, replacement, |body| replacement.not(body)),
+        SchemaKind::Not(inner) => rebuilt(schema, inner, walk, |body| replacement.not(body)),
         SchemaKind::AllOf(branches) => {
-            rebuilt_branches(schema, branches.as_slice(), replacement, |branches| {
+            rebuilt_branches(schema, branches.as_slice(), walk, |branches| {
                 replacement.all_of(branches)
             })
         }
         SchemaKind::AnyOf(branches) => {
-            rebuilt_branches(schema, branches.as_slice(), replacement, |branches| {
+            rebuilt_branches(schema, branches.as_slice(), walk, |branches| {
                 replacement.any_of(branches)
             })
         }
         SchemaKind::OneOf(branches) => {
-            let mut replaced: Vec<Schema> = branches
-                .iter()
-                .map(|branch| replace_references(branch, replacement))
-                .collect();
+            let mut replaced: Vec<Schema> =
+                branches.iter().map(|branch| walk.replace(branch)).collect();
             if replaced == *branches {
                 return schema.clone();
             }
@@ -125,12 +155,12 @@ pub(crate) fn replace_references(schema: &Schema, replacement: &dyn Replacement)
             replaced.sort();
             replacement.one_of(replaced)
         }
-        SchemaKind::Array(leaf) => replace_in_array(schema, leaf.get(), replacement),
-        SchemaKind::Object(leaf) => replace_in_object(schema, leaf.get(), replacement),
+        SchemaKind::Array(leaf) => replace_in_array(schema, leaf.get(), walk),
+        SchemaKind::Object(leaf) => replace_in_object(schema, leaf.get(), walk),
         // A typed group's body is the value set its constructor packed, which names nothing.
         SchemaKind::TypedGroup { body, .. } => {
             debug_assert!(
-                !algebra::contains_reference(body),
+                !body.contains_reference(),
                 "a typed group's body names a target"
             );
             schema.clone()
@@ -152,10 +182,10 @@ pub(crate) fn replace_references(schema: &Schema, replacement: &dyn Replacement)
 fn rebuilt(
     schema: &Schema,
     child: &Schema,
-    replacement: &dyn Replacement,
+    walk: &mut ReplacementWalk<'_>,
     wrap: impl FnOnce(Schema) -> Schema,
 ) -> Schema {
-    let replaced = replace_references(child, replacement);
+    let replaced = walk.replace(child);
     if replaced == *child {
         return schema.clone();
     }
@@ -167,13 +197,10 @@ fn rebuilt(
 fn rebuilt_branches(
     schema: &Schema,
     branches: &[Schema],
-    replacement: &dyn Replacement,
+    walk: &mut ReplacementWalk<'_>,
     combine: impl FnOnce(Vec<Schema>) -> Schema,
 ) -> Schema {
-    let replaced: Vec<Schema> = branches
-        .iter()
-        .map(|branch| replace_references(branch, replacement))
-        .collect();
+    let replaced: Vec<Schema> = branches.iter().map(|branch| walk.replace(branch)).collect();
     if replaced == branches {
         return schema.clone();
     }
@@ -191,19 +218,16 @@ pub(crate) fn branches_under(
     }
 }
 
-fn replace_in_array(schema: &Schema, leaf: &ArrayLeaf, replacement: &dyn Replacement) -> Schema {
+fn replace_in_array(schema: &Schema, leaf: &ArrayLeaf, walk: &mut ReplacementWalk<'_>) -> Schema {
     let replaced = ArrayLeaf {
         lengths: leaf.lengths.clone(),
         distinctness: leaf.distinctness,
         prefix: leaf
             .prefix
             .iter()
-            .map(|schema| replace_references(schema, replacement))
+            .map(|schema| walk.replace(schema))
             .collect(),
-        items: leaf
-            .items
-            .as_ref()
-            .map(|schema| replace_references(schema, replacement)),
+        items: leaf.items.as_ref().map(|schema| walk.replace(schema)),
         // `contains` entries are kept sorted by their schema, and a replacement orders differently
         // from the name it replaces. Two entries the replacements make equal stay two: the leaf
         // accepts the same arrays, and merging them is left to the algebra.
@@ -212,7 +236,7 @@ fn replace_in_array(schema: &Schema, leaf: &ArrayLeaf, replacement: &dyn Replace
                 .contains
                 .iter()
                 .map(|contains| ContainsConstraint {
-                    schema: replace_references(&contains.schema, replacement),
+                    schema: walk.replace(&contains.schema),
                     minimum: contains.minimum.clone(),
                     maximum: contains.maximum.clone(),
                 })
@@ -224,7 +248,7 @@ fn replace_in_array(schema: &Schema, leaf: &ArrayLeaf, replacement: &dyn Replace
     if replaced == *leaf {
         return schema.clone();
     }
-    replacement.array(replaced)
+    walk.replacement.array(replaced)
 }
 
 /// The node holding `leaf` as it stands.
@@ -234,10 +258,10 @@ pub(crate) fn array_node(leaf: ArrayLeaf) -> Schema {
     ))
 }
 
-fn replace_in_object(schema: &Schema, leaf: &ObjectLeaf, replacement: &dyn Replacement) -> Schema {
-    let entries = |map: &PropertyMap| -> PropertyMap {
+fn replace_in_object(schema: &Schema, leaf: &ObjectLeaf, walk: &mut ReplacementWalk<'_>) -> Schema {
+    let entries = |map: &PropertyMap, walk: &mut ReplacementWalk<'_>| -> PropertyMap {
         map.iter()
-            .map(|(key, schema)| (Arc::clone(key), replace_references(schema, replacement)))
+            .map(|(key, schema)| (Arc::clone(key), walk.replace(schema)))
             .collect()
     };
     let replaced = ObjectLeaf {
@@ -246,19 +270,16 @@ fn replace_in_object(schema: &Schema, leaf: &ObjectLeaf, replacement: &dyn Repla
         property_names: leaf
             .property_names
             .as_ref()
-            .map(|schema| replace_references(schema, replacement)),
-        properties: entries(&leaf.properties),
-        pattern_properties: entries(&leaf.pattern_properties),
-        additional: leaf
-            .additional
-            .as_ref()
-            .map(|schema| replace_references(schema, replacement)),
+            .map(|schema| walk.replace(schema)),
+        properties: entries(&leaf.properties, walk),
+        pattern_properties: entries(&leaf.pattern_properties, walk),
+        additional: leaf.additional.as_ref().map(|schema| walk.replace(schema)),
         violations: sorted_distinct(
             leaf.violations
                 .iter()
                 .map(|violation| match violation {
                     ObjectViolation::NameFails(schema) => {
-                        ObjectViolation::NameFails(replace_references(schema, replacement))
+                        ObjectViolation::NameFails(walk.replace(schema))
                     }
                     ObjectViolation::UndeclaredValueFails {
                         names,
@@ -267,12 +288,12 @@ fn replace_in_object(schema: &Schema, leaf: &ObjectLeaf, replacement: &dyn Repla
                     } => ObjectViolation::UndeclaredValueFails {
                         names: names.clone(),
                         patterns: patterns.clone(),
-                        additional: replace_references(additional, replacement),
+                        additional: walk.replace(additional),
                     },
                     ObjectViolation::PatternValueFails { pattern, schema } => {
                         ObjectViolation::PatternValueFails {
                             pattern: pattern.clone(),
-                            schema: replace_references(schema, replacement),
+                            schema: walk.replace(schema),
                         }
                     }
                 })
@@ -282,7 +303,7 @@ fn replace_in_object(schema: &Schema, leaf: &ObjectLeaf, replacement: &dyn Repla
     if replaced == *leaf {
         return schema.clone();
     }
-    replacement.object(replaced)
+    walk.replacement.object(replaced)
 }
 
 /// The node for an object leaf whose keywords were replaced: a replaced `propertyNames` may accept
