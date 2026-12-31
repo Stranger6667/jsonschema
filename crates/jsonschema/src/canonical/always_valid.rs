@@ -14,7 +14,6 @@ use serde_json::{json, map, Map, Value};
 use crate::{
     canonical::{
         context::{CanonicalizationContext, CheckedValues},
-        emptiness,
         ir::{BoundCardinality, SchemaKind, StringFormat},
         keywords::{self, AppliedTo, ReferenceKeyword},
         parse::{self, schema_objects::SchemaRoot, Scope},
@@ -1006,9 +1005,7 @@ impl<'a, 'c> Graph<'a, 'c> {
         if parsed.reads_draft4_under_a_later_draft {
             return Ok(false);
         }
-        let (parsed, order) =
-            emptiness::simplify_definitions(parsed, &negation, &context, &scope.resolver)?;
-        let parsed = ref_merge::through_targets(parsed, order, &context);
+        let parsed = ref_merge::simplified(parsed, &negation, &context, &scope.resolver)?;
         Ok(matches!(parsed.root.kind(), SchemaKind::False))
     }
 

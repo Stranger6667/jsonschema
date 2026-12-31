@@ -2711,6 +2711,21 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
     &[("/properties/p", UnsatisfiableReason::Conflict(vec![cause("/$defs/n", &["type"]), cause("/properties/p/allOf/1", &["type"])]))];
     "a reference to a recursive definition beside a type it does not accept"
 )]
+#[test_case(
+    &json!({
+        "properties": {"c": {"$ref": "#/$defs/b"}},
+        "$defs": {
+            "b": {"allOf": [{"$ref": "#/$defs/r"}, {"properties": {"n": {"$ref": "#/$defs/b"}}}]},
+            "r": {"type": "object", "required": ["n"]}
+        }
+    }),
+    &[
+        ("/$defs/b", UnsatisfiableReason::Conflict(vec![cause("/$defs/b/allOf/0", &[]), cause("/$defs/b/allOf/1", &[])])),
+        ("/$defs/b/allOf/1/properties/n", UnsatisfiableReason::Empty(cause("/$defs/b/allOf/1/properties/n", &["$ref"]))),
+        ("/properties/c", UnsatisfiableReason::Empty(cause("/properties/c", &["$ref"]))),
+    ];
+    "a recursive definition that requires itself through a reference beside it"
+)]
 fn unsatisfiable_names_its_reason(document: &Value, expected: &[(&str, UnsatisfiableReason)]) {
     let prepared = options().prepare(document).expect("prepares");
     let expected: BTreeMap<String, UnsatisfiableReason> = expected

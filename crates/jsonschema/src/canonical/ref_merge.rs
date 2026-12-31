@@ -8,6 +8,8 @@
 use std::{collections::BTreeSet, mem, sync::Arc};
 
 use ahash::{AHashMap, AHashSet};
+use referencing::Resolver;
+use serde_json::Value;
 
 use crate::canonical::{
     algebra,
@@ -18,8 +20,8 @@ use crate::canonical::{
         Schema, SchemaKind,
     },
     negate,
-    parse::{self, ParseOutput},
-    DefinitionMap, ROOT_DEFINITION_KEY,
+    parse::{self, Assumptions, ParseOutput, Pruning},
+    CanonicalizationError, DefinitionMap, ROOT_DEFINITION_KEY,
 };
 
 /// Intersections one pass may spend. Past it the document is left as parsed: still correct, but
@@ -30,37 +32,93 @@ const MERGE_BUDGET: u64 = 40_000;
 /// targets, leaving `allOf`s the next round merges; past the cap the last round's form stands.
 const MERGE_ROUNDS: usize = 8;
 
-/// `parsed` with every `allOf` merged with the schemas its branches reference. `order` is the
-/// order of its bodies, where already known.
-pub(crate) fn through_targets(
-    mut parsed: ParseOutput,
+/// `value`'s canonical form: every target a proof resolves replaced by `false` or `true`, and every
+/// `allOf` merged with the schemas its branches reference.
+pub(crate) fn simplified<'a>(
+    parsed: ParseOutput,
+    value: &'a Value,
+    ctx: &CanonicalizationContext,
+    resolver: &Resolver<'a>,
+) -> Result<ParseOutput, CanonicalizationError> {
+    let (parsed, order) = emptiness::simplify_definitions(parsed, value, ctx, resolver)?;
+    let merged = resolve_merged(parsed, order, ctx, |assumptions, pruning| {
+        parse::parse_with(value, ctx, resolver, assumptions, pruning)
+    })?;
+    Ok(merged.resolved.unwrap_or(merged.merged))
+}
+
+/// A document merged, then resolved again over its merged bodies.
+pub(crate) struct MergedResolution {
+    pub(crate) merged: ParseOutput,
+    /// What `parse` makes of the document, merged, once the proofs over the merged bodies resolve
+    /// a target the proofs over the parsed ones did not; `None` where they resolve nothing new.
+    pub(crate) resolved: Option<ParseOutput>,
+}
+
+/// `parsed`, already resolved as far as its parsed bodies prove, merged with what it references
+/// and resolved again: a merged body on a cycle can hold what a proof needs, such as a `required`
+/// read through a `$ref`. `order` is the order of its bodies, where already known.
+pub(crate) fn resolve_merged<E>(
+    parsed: ParseOutput,
     order: Option<DependencyOrder>,
     ctx: &CanonicalizationContext,
-) -> ParseOutput {
+    parse: impl Fn(&Assumptions, Pruning) -> Result<Option<ParseOutput>, E>,
+) -> Result<MergedResolution, E> {
+    let Merged {
+        parsed: merged,
+        cyclic,
+    } = through_targets(parsed, order, Pruning::Prune, ctx);
+    if !cyclic.is_some_and(|cyclic| emptiness::may_resolve_a_cycle(&merged, &cyclic)) {
+        return Ok(MergedResolution {
+            merged,
+            resolved: None,
+        });
+    }
+    let resolved = emptiness::resolve_definitions(&merged, |assumptions, pruning| {
+        Ok(parse(assumptions, pruning)?
+            .map(|parsed| through_targets(parsed, None, pruning, ctx).parsed))
+    })?
+    .simplified;
+    Ok(MergedResolution { merged, resolved })
+}
+
+/// A document with its `allOf`s merged.
+struct Merged {
+    parsed: ParseOutput,
+    /// The bodies left on a reference cycle, or `None` where neither they nor the root are on one.
+    cyclic: Option<BTreeSet<Arc<str>>>,
+}
+
+/// `parsed` with every `allOf` merged with the schemas its branches reference. `order` is the
+/// order of its bodies, where already known.
+fn through_targets(
+    mut parsed: ParseOutput,
+    order: Option<DependencyOrder>,
+    pruning: Pruning,
+    ctx: &CanonicalizationContext,
+) -> Merged {
+    let unmerged = |parsed| Merged {
+        parsed,
+        cyclic: None,
+    };
     let Some(mut merged) = MergedDocument::ordered(&parsed, order, ctx) else {
-        return parsed;
+        return unmerged(parsed);
     };
     let Some(root) = merged.merge(&parsed.root) else {
-        return parsed;
+        return unmerged(parsed);
     };
     // Unchanged, the parse output already is the merged form, its unreachable bodies pruned.
     if !merged.merged_a_body && root == parsed.root {
-        return parsed;
+        return unmerged(parsed);
     }
-    let has_cycles = merged.has_cycles;
-    let cyclic = mem::take(&mut merged.cyclic);
-    let unmerged_root = mem::replace(&mut parsed.root, root);
-    let unmerged_definitions = mem::replace(&mut parsed.definitions, merged.into_definitions());
+    let cyclic = merged.has_cycles.then(|| mem::take(&mut merged.cyclic));
+    parsed.root = root;
+    parsed.definitions = merged.into_definitions();
     // Merging inlines targets, which can leave definitions unreferenced.
-    parse::prune_unreachable_definitions(&parsed.root, &mut parsed.definitions);
-    // The parse resolved every cycle it could prove to accept all or no values. A merged body on a
-    // cycle can hold what such a proof needs, such as a `required` read through a `$ref`, and the
-    // merged form read again would then simplify further.
-    if has_cycles && emptiness::may_resolve_a_cycle(&parsed, &cyclic) {
-        parsed.root = unmerged_root;
-        parsed.definitions = unmerged_definitions;
+    if pruning == Pruning::Prune {
+        parse::prune_unreachable_definitions(&parsed.root, &mut parsed.definitions);
     }
-    parsed
+    Merged { parsed, cyclic }
 }
 
 /// A document's bodies merged with what they reference, for merging the schemas read against

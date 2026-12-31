@@ -830,17 +830,42 @@ impl PreparedDocument<'_> {
             parsed = reread;
         }
         // A recursive definition may accept nothing only because of the references back to it.
-        let simplified = {
-            let context = context.fresh();
-            emptiness::resolve_definitions(&parsed, |assumptions, pruning| {
-                parse(&context, assumptions, pruning)
-            })?
-            .simplified
+        let proofs_context = context.fresh();
+        let resolved = emptiness::resolve_definitions(&parsed, |assumptions, pruning| {
+            parse(&proofs_context, assumptions, pruning)
+        })?;
+        let mut report = Self::report_of(&mut parsed, roots, resolver, explain, &context);
+        let settled = match resolved.simplified {
+            Some(mut simplified) => {
+                report.add(Self::report_of(
+                    &mut simplified,
+                    roots,
+                    resolver,
+                    explain,
+                    &context.fresh(),
+                ));
+                simplified
+            }
+            None => parsed,
         };
-        let mut report = Self::report_of(parsed, roots, resolver, explain, &context);
-        if let Some(simplified) = simplified {
+        // Or only once the bodies it reads are merged, as `canonicalize` reads them. Merging closes
+        // no cycle, so a document without one has nothing more to resolve.
+        let may_have_cycles =
+            settled.has_references && resolved.order.as_ref().is_none_or(|order| order.has_cycles);
+        let merged = if may_have_cycles {
+            ref_merge::resolve_merged(
+                settled,
+                resolved.order,
+                &proofs_context,
+                |assumptions, pruning| parse(&proofs_context, assumptions, pruning),
+            )?
+            .resolved
+        } else {
+            None
+        };
+        if let Some(mut resolved) = merged {
             report.add(Self::report_of(
-                simplified,
+                &mut resolved,
                 roots,
                 resolver,
                 explain,
@@ -855,7 +880,7 @@ impl PreparedDocument<'_> {
 
     /// What `parsed` says of the subschemas under `roots`.
     fn report_of<'v>(
-        mut parsed: ParseOutput,
+        parsed: &mut ParseOutput,
         roots: &[SchemaRoot<'v>],
         resolver: &Resolver<'v>,
         explain: Explain,
@@ -897,7 +922,7 @@ impl PreparedDocument<'_> {
                 parse::set_in_scope(schemas, reading.scope, schema);
             }
             let whole = (!parsed.is_isolated)
-                .then(|| ref_merge::MergedDocument::of(&parsed, context))
+                .then(|| ref_merge::MergedDocument::of(parsed, context))
                 .flatten();
             // The first pass gives up on a document it could only approximate, and lacks the bodies
             // only a node simplified away names. The second resolves every
@@ -906,7 +931,7 @@ impl PreparedDocument<'_> {
             let is_partial =
                 whole.is_none() || parsed.definitions.len() < parsed.read_definitions.len();
             let partial = is_partial
-                .then(|| ref_merge::MergedDocument::of_mergeable(&parsed, context, roots.len()));
+                .then(|| ref_merge::MergedDocument::of_mergeable(parsed, context, roots.len()));
             for resolved in whole.iter().chain(&partial) {
                 for (key, body) in resolved.definitions() {
                     if matches!(body.kind(), SchemaKind::False) {
@@ -963,7 +988,7 @@ impl PreparedDocument<'_> {
             resolver,
             format_assertion: context.format_assertion(),
         };
-        let mut bodies = ReferencedBodies::new(&parsed);
+        let mut bodies = ReferencedBodies::new(parsed);
         for root in roots {
             locate_unsatisfiable(
                 root.schema,
@@ -1042,11 +1067,9 @@ impl PreparedDocument<'_> {
                 .and_then(|address| pointer_to(target, &mut String::new(), address));
             opaque(target, reason, pointer)
         };
+        // Simplified with every body known, so this entry point and the set operations agree.
         let simplified = |parsed: parse::ParseOutput, context: &CanonicalizationContext| {
-            let (parsed, order) =
-                emptiness::simplify_definitions(parsed, target, context, &resolver)?;
-            // Simplified with every body known, so this entry point and the set operations agree.
-            Ok::<_, CanonicalizationError>(ref_merge::through_targets(parsed, order, context))
+            ref_merge::simplified(parsed, target, context, &resolver)
         };
         let context = self.selecting(selected_from);
         let seed = self.seed();
