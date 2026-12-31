@@ -83,6 +83,7 @@
 #### Canonicalization
 
 - `CanonicalSchema#satisfiability` answering `:example_not_found` instead of `:no` for a `$ref` to a recursive definition beside a `type` that the definition does not accept.
+- Stack overflow in `CanonicalSchema#intersect`, `#union`, `#subtract` and `#negate` for some recursive schemas.
 - `JSONSchema.canonicalize` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
 - `JSONSchema::Canonical.find_always_valid` listing `additionalItems` in Draft 2020-12, which ignores it.
 - `JSONSchema.canonicalize` leaving a whole document unsimplified when merging a recursive definition takes it off its reference cycle.

@@ -99,6 +99,7 @@
 #### Canonicalization
 
 - Panic in `CanonicalSchema::covers` for some schemas with nested `not` and `$ref`s.
+- Stack overflow in `CanonicalSchema::intersect`, `union`, `subtract` and `negate` for some recursive schemas.
 - `canonicalize` and `CanonicalSchema::intersect` output changing when canonicalized again, for unions of objects whose properties are `$ref`s.
 - `CanonicalSchema::satisfiability` answering `Unknown` instead of `No` for a `$ref` to a recursive definition beside a `type` that the definition does not accept.
 - `canonicalize` keeping the keywords of a schema that accepts no value because its root and a definition require each other.

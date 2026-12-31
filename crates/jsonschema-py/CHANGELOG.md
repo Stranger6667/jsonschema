@@ -83,6 +83,7 @@
 #### Canonicalization
 
 - `canonicalize()` and `CanonicalSchema.intersect()` output changing when canonicalized again, for unions of objects whose properties are `$ref`s.
+- Stack overflow in `CanonicalSchema.intersect()`, `union()`, `subtract()` and `negate()` for some recursive schemas.
 - `CanonicalSchema.satisfiability()` answering `EXAMPLE_NOT_FOUND` instead of `NO` for a `$ref` to a recursive definition beside a `type` that the definition does not accept.
 - `canonicalize()` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
 - `canonical.find_always_valid` listing `additionalItems` in Draft 2020-12, which ignores it.

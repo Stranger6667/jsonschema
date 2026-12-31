@@ -68,19 +68,22 @@ pub(crate) fn intersect(left: Schema, right: Schema, ctx: &CanonicalizationConte
     if let Some(remembered) = ctx.recall_intersection(&left, &right) {
         return pointers.reshare(remembered);
     }
-    let key = (left, right);
     // Whether this pair approximated or rests on a keyword no checker covers travels with it: a
     // later walk reading the remembered result reads the same, and deciding on it needs to know
     // that.
-    let ((result, inexact), unchecked) =
-        ctx.probe_unchecked(|| ctx.probe(|| intersect_pair(&key.0, &key.1, ctx)));
+    let Some(((result, inexact), unchecked)) = ctx.computing_intersection(&left, &right, || {
+        ctx.probe_unchecked(|| ctx.probe(|| intersect_pair(&left, &right, ctx)))
+    }) else {
+        ctx.record_inexact_intersection();
+        return Schema::truthy();
+    };
     if inexact {
         ctx.record_inexact_intersection();
     }
     if unchecked {
         ctx.record_unchecked_reading();
     }
-    ctx.remember_intersection(key.0, key.1, &result, inexact, unchecked);
+    ctx.remember_intersection(left, right, &result, inexact, unchecked);
     // Every exit reshares, or one value set gets two forms depending on the exit reached.
     pointers.reshare(result)
 }
