@@ -831,7 +831,7 @@ impl PreparedDocument<'_> {
         }
         // A recursive definition may accept nothing only because of the references back to it.
         let proofs_context = context.fresh();
-        let resolved = emptiness::resolve_definitions(&parsed, |assumptions, pruning| {
+        let resolved = emptiness::resolve_definitions(&parsed, nothing, |assumptions, pruning| {
             parse(&proofs_context, assumptions, pruning)
         })?;
         let mut report = Self::report_of(&mut parsed, roots, resolver, explain, &context);
@@ -856,6 +856,7 @@ impl PreparedDocument<'_> {
             ref_merge::resolve_merged(
                 settled,
                 resolved.order,
+                resolved.assumptions,
                 &proofs_context,
                 |assumptions, pruning| parse(&proofs_context, assumptions, pruning),
             )?
