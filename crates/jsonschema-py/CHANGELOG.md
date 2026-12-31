@@ -32,6 +32,10 @@
 - `canonicalize()` up to 5% faster for schemas with many recursive `$ref`s.
 - `CanonicalSchema.subtract()` up to 14% faster for schemas with recursive `$ref`s.
 
+### Changed
+
+- `canonical.schema.clone` to copy the `dict` and `list` values inside a `tuple`.
+
 ### Fixed
 
 #### Keywords

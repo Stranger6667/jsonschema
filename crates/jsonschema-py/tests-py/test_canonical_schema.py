@@ -1,6 +1,7 @@
 import sys
 from collections import OrderedDict
 from functools import reduce
+from typing import Any, NamedTuple
 
 import pytest
 from hypothesis import given
@@ -9,6 +10,11 @@ from hypothesis import strategies as st
 from jsonschema_rs import canonical
 
 clone = canonical.schema.clone
+
+
+class NamedPair(NamedTuple):
+    name: str
+    value: Any
 
 
 @pytest.mark.parametrize("value", [None, True, False, 0, 1, -7, 3.14, "hello", ""])
@@ -109,9 +115,24 @@ def test_mutating_original_does_not_affect_clone():
     assert cloned["a"] == [1, 2, 3]
 
 
-def test_tuple_is_returned_as_is():
-    t = (1, 2, 3)
-    assert clone(t) is t
+@pytest.mark.parametrize("value", [(), (1, "a", None), ((1, 2), ("a",))])
+def test_tuple_without_containers_is_returned_as_is(value):
+    assert clone(value) is value
+
+
+def test_containers_in_tuples_are_deep_cloned():
+    value = {"a": (1, {"b": [2]}, "c", ([3],))}
+    expected = {"a": (1, {"b": [2]}, "c", ([3],))}
+    result = clone([value])
+    assert result == [expected]
+    value["a"][1]["b"].append(4)
+    value["a"][3][0].append(5)
+    assert result == [expected]
+
+
+def test_named_tuple_is_returned_as_is():
+    value = NamedPair("a", [1])
+    assert clone(value) is value
 
 
 def test_unknown_object_is_returned_as_is():
@@ -151,11 +172,12 @@ def test_recursion_limit_does_not_raise_at_254():
     clone(value)
 
 
-def test_recursion_limit_of_nested_lists():
-    value = reduce(lambda inner, _: [inner], range(254), [])
+@pytest.mark.parametrize("wrap", [lambda inner: [inner], lambda inner: ([], inner)], ids=["list", "tuple"])
+def test_recursion_limit_of_nested_sequences(wrap):
+    value = reduce(lambda inner, _: wrap(inner), range(254), [])
     assert clone(value) == value
     with pytest.raises(ValueError, match="^Recursion limit reached$"):
-        clone([value])
+        clone(wrap(value))
 
 
 _json_scalars = st.one_of(
@@ -169,6 +191,7 @@ _json_values = st.recursive(
     _json_scalars,
     lambda children: st.one_of(
         st.lists(children),
+        st.lists(children).map(tuple),
         st.dictionaries(st.text(), children),
     ),
     max_leaves=50,
