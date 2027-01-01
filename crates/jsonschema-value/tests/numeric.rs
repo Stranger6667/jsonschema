@@ -104,6 +104,14 @@ fn a_divisor_past_u64_over_a_float(divisor: &str, value: f64, expected: bool) {
     assert_eq!(divisor.divides(&Float(value)), expected);
 }
 
+#[cfg(feature = "arbitrary-precision")]
+#[test_case(2f64.powi(64), "18446744073709551616"; "the integer it holds from 2^53 up")]
+#[test_case(0.1, "0.1"; "the decimal it prints as below 2^53")]
+fn a_float_equals_written_digits(value: f64, digits: &str) {
+    let digits = digits.parse().expect("a JSON number");
+    assert!(cmp::equal_numbers(&Float(value), &digits));
+}
+
 #[test_case("1e400", true; "positive past f64 sits above every limit")]
 #[test_case("-1e400", false; "negative past f64 sits below every limit")]
 fn a_number_past_f64_compares_as_an_infinity_of_its_sign(text: &'static str, above: bool) {

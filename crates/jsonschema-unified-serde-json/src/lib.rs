@@ -1,7 +1,8 @@
 #[cfg(test)]
 mod tests {
-    use jsonschema::json::Node;
+    use jsonschema::json::{Node, Pyo3};
     use proc_macro2::TokenStream;
+    use pyo3::Python;
     use quote::quote;
     use serde_json::{to_value, Value};
     use test_case::test_case;
@@ -60,6 +61,19 @@ mod tests {
         assert_eq!(validator.validate(&instance).is_ok(), expected);
         assert_eq!(validator.iter_errors(&instance).next().is_none(), expected);
         assert_eq!(validator.evaluate(&instance).flag().valid, expected);
+    }
+
+    // The float prints as 1.152921504606847e18.
+    #[test]
+    fn python_float_equals_the_integer_it_holds() {
+        let validator = jsonschema::options_for::<Pyo3>()
+            .build(&parse(r#"{"uniqueItems": true}"#))
+            .expect("valid schema");
+        Python::attach(|py| {
+            let instance = py.eval(c"[float(2**60), 2**60]", None, None);
+            let instance = instance.expect("a Python expression");
+            assert!(!validator.is_valid(instance.as_borrowed()));
+        });
     }
 
     #[test_case(r#"{"const": -9223372036854775809}"#, "-9223372036854775809", true)]

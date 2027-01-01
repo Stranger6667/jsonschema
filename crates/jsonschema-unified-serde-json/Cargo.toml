@@ -9,11 +9,12 @@ publish = false
 [workspace]
 
 [dependencies]
-jsonschema = { path = "../jsonschema", default-features = false, features = ["json-text", "macros"] }
+jsonschema = { path = "../jsonschema", default-features = false, features = ["json-text", "macros", "pyo3"] }
 jsonschema-macros-core = { path = "../jsonschema-macros-core" }
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
 
 [dev-dependencies]
 proc-macro2 = "1"
+pyo3 = { version = "0.30", features = ["auto-initialize"] }
 quote = "1"
 test-case = "3"
