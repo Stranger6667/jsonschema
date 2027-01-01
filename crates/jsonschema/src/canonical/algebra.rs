@@ -3412,8 +3412,10 @@ fn widen_entry_covered_by_sibling(
         }
         // The gained leaf requires this leaf's keys and the one being widened, where it has the
         // sibling's entry. A sibling requiring any other key accepts nothing it accepts, and one
-        // narrower at any other key does not cover it. Read once per pair rather than per key: each
-        // sibling comes with the keys of either kind, two being enough to rule it out.
+        // narrower at any other key does not cover it. Only keys the leaf has an entry for are
+        // widened, so a sibling requiring a key without one is out as well. Read once per pair rather
+        // than per key: each sibling comes with the keys of either kind, two being enough to rule it
+        // out.
         let reachable: Vec<WideningSibling> = (0..leaves.len())
             .filter(|&sibling| sibling != index && leaves[sibling].additional.is_none())
             .filter_map(|sibling| {
@@ -3421,10 +3423,12 @@ fn widen_entry_covered_by_sibling(
                     .required
                     .iter()
                     .filter(|required| leaves[index].required.binary_search(required).is_err());
-                let required_beyond = beyond.next().cloned();
-                beyond.next().is_none().then(|| WideningSibling {
+                let required_beyond = beyond.next();
+                let can_cover = beyond.next().is_none()
+                    && required_beyond.is_none_or(|key| leaves[index].properties.contains_key(key));
+                can_cover.then(|| WideningSibling {
                     index: sibling,
-                    required_beyond,
+                    required_beyond: required_beyond.cloned(),
                     narrowed: keys_narrowed_by(&leaves[sibling], &leaves[index], written)
                         .take(2)
                         .cloned()
