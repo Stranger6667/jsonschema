@@ -31,9 +31,9 @@ const PLACES: usize = 16;
 /// apart by one of them or by none.
 const VALUES_PER_SOURCE: usize = 16;
 
-/// Values of one place checked against both whole schemas. Only values the two sides of the place
-/// disagree on get that far, and where the first of them refute nothing the rest rarely do: what
-/// stands in the way is the schema around the place.
+/// Values of one place checked against both whole schemas. Only values that can refute get that far,
+/// and where the first of them refute nothing the rest rarely do: what stands in the way is the
+/// schema around the place.
 const WHOLE_VALUE_CHECKS_PER_PLACE: usize = 2;
 
 /// Values one search checks against both whole schemas. Each check reads the value against two
@@ -377,7 +377,7 @@ fn position_schema(leaf: &ArrayLeaf, index: usize) -> Option<&Schema> {
     leaf.prefix.get(index).or(leaf.items.as_ref())
 }
 
-/// A refuting value holding, at the place, one of `values` its two sides disagree on, beside what
+/// A refuting value holding, at the place, one of `values` that can refute, beside what
 /// `beside` names. Each value checked against the whole schemas is taken from `checks`.
 fn refuting_value_at(
     place: &DifferingPlace<'_>,
@@ -390,14 +390,14 @@ fn refuting_value_at(
     if checks.get() == 0 {
         return None;
     }
-    let disagreed = values()
+    let refuting = values()
         .into_iter()
-        .filter(|value| sides_disagree(place, value, ctx));
+        .filter(|value| can_refute(place, value, ctx));
     // Built for the first value that gets this far: most places offer none.
     let mut containers: Option<Vec<Value>> = None;
     let mut shared_objects: Option<Vec<Map<String, Value>>> = None;
     let mut checked_here = 0;
-    for value in disagreed {
+    for value in refuting {
         let containers =
             containers.get_or_insert_with(|| containers_along(&place.path, operands, ctx));
         let wholes = match beside {
@@ -497,22 +497,20 @@ fn objects_of_shared_branches(
         .collect()
 }
 
-/// Whether one side of the place accepts `value` and the other rejects it. A value both read
-/// alike changes nothing in what the two whole schemas say.
-fn sides_disagree(
-    place: &DifferingPlace<'_>,
-    value: &Value,
-    ctx: &CanonicalizationContext,
-) -> bool {
+/// Whether `value` at the place can make the two whole schemas disagree: only the covered side takes
+/// it or, under a `oneOf`, only the covering side does. Outside a `oneOf` a value the covering side
+/// takes never makes the covering schema reject the whole.
+fn can_refute(place: &DifferingPlace<'_>, value: &Value, ctx: &CanonicalizationContext) -> bool {
     algebra::computed_exactly(ctx, || {
         let covering =
             algebra::accepts_value(place.covering, value, UncheckableKeyword::Undecided, ctx);
         let covered =
             algebra::accepts_value(place.covered, value, UncheckableKeyword::Undecided, ctx);
-        matches!(
-            (covering, covered),
-            (Verdict::Accepts, Verdict::Rejects) | (Verdict::Rejects, Verdict::Accepts)
-        )
+        match (covering, covered) {
+            (Verdict::Rejects, Verdict::Accepts) => true,
+            (Verdict::Accepts, Verdict::Rejects) => place.one_of.is_some(),
+            _ => false,
+        }
     })
     .unwrap_or(false)
 }
