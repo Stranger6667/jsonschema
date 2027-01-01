@@ -86,6 +86,7 @@
 - Exponential validation time for schemas where many `$ref`s lead to the same definition.
 - Slow validation and high memory use for deeply nested schemas that each have `unevaluatedProperties` or `unevaluatedItems`.
 - Exponential time when building a validator for schemas with many `$id` documents that refer to each other.
+- Exponential validation time and memory use for schemas with `unevaluatedProperties` where many `$ref`s lead to the same definition with `patternProperties`.
 - Exponential time and memory use in canonicalization for some schemas where many `$ref`s lead to the same definition.
 - Memory use growing with the square of the depth when building a validator for nested `not`.
 - Memory use growing with the square of the number of `allOf`, `anyOf` or `oneOf` branches when building a validator for branches with the same `$ref`.
