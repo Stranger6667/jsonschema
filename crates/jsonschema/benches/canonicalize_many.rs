@@ -226,6 +226,13 @@ mod bench {
         json!({"$defs": definitions, "$ref": "#/$defs/Both0"})
     }
 
+    fn nested_unevaluated_properties(depth: usize) -> Value {
+        (0..depth).fold(
+            json!({"properties": {"id": true}}),
+            |inner, _| json!({"allOf": [inner], "unevaluatedProperties": false}),
+        )
+    }
+
     pub(crate) fn bench_unsatisfiable(c: &mut Criterion) {
         let fixture = read_json(SMALL_SCHEMAS);
         for (name, schemas) in [
@@ -239,6 +246,10 @@ mod bench {
                 "definitions_for_a_value_and_its_first_item",
                 vec![definitions_for_a_value_and_its_first_item(16)],
             ),
+            (
+                "nested_unevaluated_properties",
+                vec![nested_unevaluated_properties(64)],
+            ),
         ] {
             c.bench_function(&format!("unsatisfiable/{name}"), |b| {
                 b.iter_with_large_drop(|| {
@@ -250,6 +261,38 @@ mod bench {
                 });
             });
         }
+    }
+
+    /// Objects whose members are of the next definition, which the objects themselves are not.
+    /// Each `Rest` applies an object and all that follow. Its name sorts after `Object`, as the
+    /// order of names decides how much of the schema the search for an example goes through.
+    fn objects_unlike_their_members(depth: usize) -> Value {
+        let reference =
+            |name: &str, level: usize| json!({"$ref": format!("#/$defs/{name}{level}")});
+        let mut definitions = json!({});
+        for level in 0..depth {
+            let next = reference("Object", level + 1);
+            definitions[format!("Object{level}")] =
+                json!({"type": "object", "additionalProperties": next, "not": next});
+            definitions[format!("Rest{level}")] =
+                json!({"allOf": [reference("Rest", level + 1), reference("Object", level)]});
+        }
+        for name in ["Object", "Rest"] {
+            definitions[format!("{name}{depth}")] = json!({"type": "object", "minProperties": 1});
+        }
+        json!({"$defs": definitions, "$ref": "#/$defs/Rest0"})
+    }
+
+    pub(crate) fn bench_objects_unlike_their_members(c: &mut Criterion) {
+        let schema = objects_unlike_their_members(20);
+        c.bench_function("canonicalize_many/objects_unlike_their_members", |b| {
+            b.iter_with_large_drop(|| prepare_and_canonicalize(&schema));
+        });
+        let schema = prepare_and_canonicalize(&objects_unlike_their_members(14))
+            .expect("the schema canonicalizes");
+        c.bench_function("satisfiability/objects_unlike_their_members", |b| {
+            b.iter(|| schema.satisfiability());
+        });
     }
 
     pub(crate) fn bench_unsatisfiable_branches(c: &mut Criterion) {
@@ -392,6 +435,7 @@ mod bench {
         bench_canonicalize_definitions,
         bench_always_valid,
         bench_unsatisfiable,
+        bench_objects_unlike_their_members,
         bench_unsatisfiable_branches
     );
 }
