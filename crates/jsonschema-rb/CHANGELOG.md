@@ -30,6 +30,7 @@
 - `JSONSchema.canonicalize` up to 8x faster for `anyOf` with many separate ranges of numbers, string lengths or array lengths.
 - `CanonicalSchema#intersect` and `CanonicalSchema#subtract` up to 800x faster for an object with many properties and a `not` over many required keys.
 - `JSONSchema.canonicalize` up to 5% faster for schemas with many recursive `$ref`s.
+- `JSONSchema.canonicalize` with up to 3x lower peak memory use for schemas with thousands of nested or listed `allOf` branches.
 - `CanonicalSchema#subtract` up to 14% faster for schemas with recursive `$ref`s.
 
 ### Fixed

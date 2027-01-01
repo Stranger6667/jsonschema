@@ -213,6 +213,7 @@ mod draft4;
 pub(crate) mod emit;
 pub(crate) mod emptiness;
 pub(crate) mod error;
+mod intersections;
 pub(crate) mod ir;
 mod keywords;
 pub(crate) mod negate;
