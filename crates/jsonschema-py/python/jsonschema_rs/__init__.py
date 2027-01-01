@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import cache
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -65,6 +66,13 @@ except ModuleNotFoundError as exc:
 from . import canonical
 
 
+@cache
+def _json_path_escapes() -> dict[int, str]:
+    escapes = {code: f"\\u{code:04x}" for code in range(32)}
+    escapes.update(str.maketrans({"'": r"\'", "\\": r"\\"}))
+    return escapes
+
+
 class ValidationError(ValueError):
     """An instance is invalid under a provided schema."""
 
@@ -108,6 +116,19 @@ class ValidationError(ValueError):
         self.kind = kind
         self.instance = instance
         self.absolute_keyword_location = absolute_keyword_location
+
+    @property
+    def json_path(self) -> str:
+        """Return the location of the invalid value as a JSONPath expression."""
+        parts = ["$"]
+        for segment in self.instance_path:
+            if isinstance(segment, int):
+                parts.append(f"[{segment}]")
+            elif segment.isascii() and segment.isidentifier() and not segment.startswith("_"):
+                parts.append(f".{segment}")
+            else:
+                parts.append(f"['{segment.translate(_json_path_escapes())}']")
+        return "".join(parts)
 
     def __str__(self) -> str:
         return self.verbose_message

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `ValidationError.json_path` for the location of an invalid value as a JSONPath expression.
+
 ### Performance
 
 #### Building a validator

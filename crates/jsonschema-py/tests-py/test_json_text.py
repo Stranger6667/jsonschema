@@ -114,6 +114,13 @@ def test_validate_raises_the_first_error():
     assert excinfo.value.instance_path == ["age"]
 
 
+def test_json_path_distinguishes_indices_from_numeric_names():
+    validator = JsonTextValidator({"items": {"properties": {"0": False}}})
+    [error] = validator.iter_errors('[{"0": 1}]')
+    assert error.instance_path == [0, "0"]
+    assert error.json_path == "$[0]['0']"
+
+
 @pytest.mark.parametrize("text", ['{"age": ', "", "NaN", "{'age': 5}", b"\xff", '{"age": 5} trailing'])
 def test_malformed_text_raises_value_error(text):
     with pytest.raises(ValueError, match="^Invalid JSON: "):
