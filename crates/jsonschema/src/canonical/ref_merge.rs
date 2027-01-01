@@ -5,7 +5,11 @@
 //!
 //! Unions keep their references, and so does every reference to a body on a reference cycle.
 
-use std::{collections::BTreeSet, mem, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem,
+    sync::Arc,
+};
 
 use ahash::{AHashMap, AHashSet};
 use referencing::Resolver;
@@ -621,8 +625,8 @@ fn merge_node(schema: &Schema, walk: &mut MergeWalk<'_>) -> Option<Schema> {
                 .reduce(|left, right| algebra::intersect(left, right, ctx))?
         }
         SchemaKind::AnyOf(branches) => {
-            let union = merge_each(branches.as_slice(), walk)?;
-            algebra::union(union, plain)
+            let merged = merge_each(branches.as_slice(), walk)?;
+            union_of_merged(branches.as_slice(), merged, walk)
         }
         SchemaKind::OneOf(branches) => {
             let choice = match merge_each(branches, walk) {
@@ -750,6 +754,72 @@ fn merge_node(schema: &Schema, walk: &mut MergeWalk<'_>) -> Option<Schema> {
         | SchemaKind::Raw(_) => return None,
     };
     (merged != *schema).then_some(merged)
+}
+
+/// The union of the `merged` branches, with a reference, or a choice of them, in place of the
+/// branches `written` beside it where these together accept all it does. Parsing splits an `allOf`
+/// over a union into a branch per alternative, each of which can be narrower than the reference.
+/// ```text
+/// e.g.  allOf [{"$ref": "#/$defs/cat"}, {"not": {"$ref": "#/$defs/dog"}}], whose `kind` constants
+///       differ  =>  {"$ref": "#/$defs/cat"}
+/// ```
+fn union_of_merged(written: &[Schema], merged: Vec<Schema>, walk: &mut MergeWalk<'_>) -> Schema {
+    debug_assert_eq!(
+        written.len(),
+        merged.len(),
+        "every branch merges into one branch"
+    );
+    let mut beside: BTreeMap<&Schema, Vec<usize>> = BTreeMap::new();
+    for (index, branch) in written.iter().enumerate() {
+        if let SchemaKind::AllOf(parts) = branch.kind() {
+            for part in parts.as_slice() {
+                if matches!(part.kind(), SchemaKind::Reference(_) | SchemaKind::OneOf(_)) {
+                    beside.entry(part).or_default().push(index);
+                }
+            }
+        }
+    }
+    let mut rejoined = merged.clone();
+    let mut rest: BTreeSet<usize> = (0..merged.len()).collect();
+    for (part, indexes) in beside {
+        if indexes.len() < 2 {
+            continue;
+        }
+        let whole = merge_nested_all_of(part, walk).unwrap_or_else(|| part.clone());
+        let is_left = |schema: &Schema| {
+            indexes
+                .iter()
+                .any(|index| parse::union_branches(&merged[*index]).contains(schema))
+        };
+        // Merging leaves a reference in place, or an alternative of its target as it is, only where
+        // nothing beside the reference narrows it.
+        if parse::union_branches(&whole).iter().all(|alternative| {
+            is_left(alternative)
+                || matches!(alternative.kind(), SchemaKind::Reference(uri) if walk
+                    .ctx
+                    .definition(uri)
+                    .is_some_and(|target| parse::union_branches(target).iter().all(is_left)))
+        }) {
+            for index in indexes {
+                rejoined[index] = whole.clone();
+                rest.remove(&index);
+            }
+        }
+    }
+    if rest.len() == merged.len() {
+        return algebra::union(merged, walk.plain);
+    }
+    let rejoined = algebra::union(rejoined, walk.plain);
+    if rest.is_empty() {
+        return rejoined;
+    }
+    // A reference hides its target from the other branches, which may have merged with it.
+    let union = algebra::union(merged, walk.plain);
+    if negate::union_width(&rejoined) <= negate::union_width(&union) {
+        rejoined
+    } else {
+        union
+    }
 }
 
 /// `branches` each merged, or `None` where none of them changes.

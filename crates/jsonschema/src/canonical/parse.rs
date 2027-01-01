@@ -4066,7 +4066,8 @@ fn collides(left: &Schema, right: &Schema, ctx: &CanonicalizationContext) -> boo
     })
 }
 
-fn union_branches(schema: &Schema) -> &[Schema] {
+/// The branches of a union, or the schema alone.
+pub(crate) fn union_branches(schema: &Schema) -> &[Schema] {
     match schema.kind() {
         SchemaKind::AnyOf(branches) => branches.as_slice(),
         SchemaKind::MultiType(_)
