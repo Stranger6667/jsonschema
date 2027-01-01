@@ -4852,17 +4852,7 @@ fn contains_verdict(
                     possible += 1;
                 }
                 Verdict::Unknown => possible += 1,
-                // Draft 4 reads `1` and `1.0` as one value but gives them different types, so a
-                // `contains` of `integer` accepts the first and rejects the second. The element
-                // then matches the `contains` on part of what it stands for, which counts toward
-                // `maxContains` but not `minContains`.
-                Verdict::Rejects => {
-                    if !ctx.integer_valued_numbers_are_integers()
-                        && !rejects_value(&requirement.schema, element, ctx)
-                    {
-                        possible += 1;
-                    }
-                }
+                Verdict::Rejects => {}
             }
         }
         let definite = BoundCardinality::from(definite);
@@ -5595,23 +5585,9 @@ fn accepts_key(names: &Schema, key: &str, ctx: &CanonicalizationContext) -> Verd
     }
 }
 
-/// Whether `schema` accepts no value equal to `value` (neither `1` nor `1.0`), which refutes
-/// `value` itself. The only question a refutation may rest on: [`accepts_value`] says `Rejects`
-/// for a schema taking `1` but not `1.0`, where `1` is accepted all the same.
-pub(crate) fn rejects_value(schema: &Schema, value: &Value, ctx: &CanonicalizationContext) -> bool {
-    // An unresolvable pointer says nothing about the value; a resolvable one is handled by the
-    // intersection below like any other node.
-    if holds_unreadable_reference(schema, ctx) {
-        return false;
-    }
-    let member = Schema::new(SchemaKind::Const(CanonicalJson::from_value(value)));
-    matches!(
-        intersect(schema.clone(), member, ctx).kind(),
-        SchemaKind::False
-    )
-}
-
-/// Whether `schema` accepts every value equal to `value` (both `1` and `1.0`).
+/// Whether `schema` accepts the values equal to `value` (`1` and `1.0` alike): all of them, none of
+/// them, or `Unknown` where it accepts one and not the other.
+// e.g.  Draft 4, {"type": "integer"} accepts `1` and rejects `1.0`  =>  `Unknown`
 pub(crate) fn accepts_value(
     schema: &Schema,
     value: &Value,
@@ -5668,26 +5644,42 @@ fn accepts_one_value(
     member: &OnceCell<Schema>,
     targets: &mut TargetVerdicts,
 ) -> Verdict {
+    // A keyword no checker covers is read the way a validator without one does, so a "yes" is
+    // definite only when the value reaches none.
+    let definite = |verdict: Verdict| match verdict {
+        Verdict::Accepts
+            if matches!(uncheckable, UncheckableKeyword::Undecided)
+                && value_reaches_uncheckable_keyword(schema, value, ctx) =>
+        {
+            Verdict::Unknown
+        }
+        Verdict::Accepts | Verdict::Rejects | Verdict::Unknown => verdict,
+    };
+    let keyword_by_keyword = |targets: &mut TargetVerdicts| {
+        definite(accepts_keyword_by_keyword(
+            schema,
+            value,
+            uncheckable,
+            form,
+            ctx,
+            member,
+            targets,
+        ))
+    };
     // The intersection below reads no target on a cycle, so a schema naming one is read against
     // the value keyword by keyword.
     if holds_unreadable_reference(schema, ctx) {
-        return accepts_keyword_by_keyword(schema, value, uncheckable, form, ctx, member, targets);
+        return keyword_by_keyword(targets);
     }
-    // Intersecting with a negation first expands it to one branch per property of the negated object.
-    if matches!(schema.kind(), SchemaKind::Not(_)) {
-        let verdict =
-            accepts_keyword_by_keyword(schema, value, uncheckable, form, ctx, member, targets);
-        if verdict != Verdict::Unknown {
-            return verdict;
-        }
+    // Intersecting with a negation first expands it to one branch per property of the negated
+    // object, and intersecting with a `oneOf` keeps the two side by side.
+    let by_keyword = matches!(schema.kind(), SchemaKind::Not(_) | SchemaKind::OneOf(_))
+        .then(|| keyword_by_keyword(targets));
+    if let Some(verdict @ (Verdict::Accepts | Verdict::Rejects)) = by_keyword {
+        return verdict;
     }
     let node =
         member.get_or_init(|| Schema::new(SchemaKind::Const(CanonicalJson::from_value(value))));
-    // Non-`False` is not enough: under Draft 4 the intersection can pin a nested whole number to
-    // its integer form (a typed group), which is less than the member accepts - the
-    // member `1` also matches `1.0`, which an integer-typed property schema rejects.
-    // Both sides are compared through what their pointers name, or a pointer handed back in place
-    // of the schema it references would read as a strictly narrower set than the member.
     // Out of intersections the result is `true`, which is wider than the member rather than
     // narrower - no refutation at all. Recorded again so the caller reads the approximation too.
     let ((intersection, inexact), unchecked) =
@@ -5700,41 +5692,44 @@ fn accepts_one_value(
     if unchecked && matches!(uncheckable, UncheckableKeyword::Skipped) {
         ctx.record_unchecked_reading();
     }
+    // Both sides are compared through what their pointers name, or a pointer handed back in place
+    // of the schema it references would read as a strictly narrower set than the member.
     let accepted = follow_references(intersection, ctx);
+    if matches!(accepted.kind(), SchemaKind::False) {
+        // A validator without a checker takes every string for one that satisfies the keyword, so
+        // excluding the keyword rejects them all. A checker may not.
+        // e.g.  {"not": {"format": "x-custom"}}
+        return if matches!(uncheckable, UncheckableKeyword::Undecided)
+            && value_reaches_uncheckable_keyword(schema, value, ctx)
+        {
+            by_keyword.unwrap_or_else(|| keyword_by_keyword(targets))
+        } else {
+            Verdict::Rejects
+        };
+    }
+    // Any other result that differs from the member rejects nothing by itself. Either it keeps
+    // beside the member a keyword the intersection did not decide (a pointer, a `oneOf`, a
+    // negation), or, under Draft 4, it pins a whole number to one of the ways of writing it: the
+    // member `1` also matches `1.0`, which an integer-typed property schema rejects.
     if accepted != *node {
-        // An intersection that kept a pointer beside the value differs from the value in form
-        // alone, which rejects nothing: whether the target accepts the value is still open.
-        if accepted.contains_reference() {
-            return accepts_keyword_by_keyword(
-                schema,
-                value,
-                uncheckable,
-                form,
-                ctx,
-                member,
-                targets,
-            );
-        }
-        if matches!(form, NumberForm::Both) || ctx.integer_valued_numbers_are_integers() {
-            return Verdict::Rejects;
-        }
-        let written = accepts_as_written(&accepted, value, ctx);
-        if written != Verdict::Accepts {
-            return written;
+        let written = if matches!(form, NumberForm::AsWritten)
+            && !ctx.integer_valued_numbers_are_integers()
+        {
+            accepts_as_written(&accepted, value, ctx)
+        } else {
+            Verdict::Unknown
+        };
+        match written {
+            Verdict::Accepts => {}
+            Verdict::Rejects => return Verdict::Rejects,
+            Verdict::Unknown => return by_keyword.unwrap_or_else(|| keyword_by_keyword(targets)),
         }
     }
-    // Intersection reads a keyword no checker covers the way a validator without one does, so its
-    // "yes" is definite only when the value reaches none.
-    if matches!(uncheckable, UncheckableKeyword::Undecided)
-        && value_reaches_uncheckable_keyword(schema, value, ctx)
-    {
-        return Verdict::Unknown;
-    }
-    Verdict::Accepts
+    definite(Verdict::Accepts)
 }
 
-/// Whether a schema naming a target accepts `value`, where intersecting the two leaves the pointer
-/// unread. A target opens where the value reaches it; every cycle through a guarded one passes a
+/// Whether `schema` accepts `value`, where intersecting the two leaves a part of the schema
+/// undecided. A target opens where the value reaches it; every cycle through a guarded one passes a
 /// property or an element, which the value has finitely many of.
 fn accepts_keyword_by_keyword(
     schema: &Schema,
@@ -5760,18 +5755,11 @@ fn accepts_keyword_by_keyword(
             targets.insert(Arc::clone(uri), verdict);
             verdict
         }
-        // Draft 4 accepts `1` where it rejects `1.0`, so a rejection of one is not an
-        // acceptance of the other under `not`. A value read as written is only one of them.
-        SchemaKind::Not(inner)
-            if ctx.integer_valued_numbers_are_integers()
-                || matches!(form, NumberForm::AsWritten) =>
-        {
-            match accepts(inner, targets) {
-                Verdict::Accepts => Verdict::Rejects,
-                Verdict::Rejects => Verdict::Accepts,
-                Verdict::Unknown => Verdict::Unknown,
-            }
-        }
+        SchemaKind::Not(inner) => match accepts(inner, targets) {
+            Verdict::Accepts => Verdict::Rejects,
+            Verdict::Rejects => Verdict::Accepts,
+            Verdict::Unknown => Verdict::Unknown,
+        },
         SchemaKind::AllOf(branches) => Verdict::all(
             branches
                 .as_slice()
@@ -5816,10 +5804,21 @@ fn accepts_keyword_by_keyword(
             | Value::String(_)
             | Value::Object(_) => Verdict::Rejects,
         },
-        SchemaKind::Not(_)
-        | SchemaKind::TypedGroup { .. }
+        SchemaKind::String(leaf) => match value {
+            Value::String(text) => string_leaf_accepts_text(
+                leaf.get(),
+                &StringMatchers::compile(leaf.get(), ctx),
+                text,
+                uncheckable,
+            ),
+            Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::Array(_)
+            | Value::Object(_) => Verdict::Rejects,
+        },
+        SchemaKind::TypedGroup { .. }
         | SchemaKind::MultiType(_)
-        | SchemaKind::String(_)
         | SchemaKind::Integer(_)
         | SchemaKind::Number(_)
         | SchemaKind::Const(_)
@@ -5836,7 +5835,6 @@ fn accepts_as_written(accepted: &Schema, value: &Value, ctx: &CanonicalizationCo
     // The arms are guarded on the value, so they cannot be enumerated.
     #[allow(clippy::wildcard_enum_match_arm)]
     match (accepted.kind(), value) {
-        (SchemaKind::False, _) => Verdict::Rejects,
         // The integer form of a whole number: the value itself when written without a fraction.
         (
             SchemaKind::TypedGroup {
@@ -6452,18 +6450,13 @@ fn restrict_object_member(
                     {
                         continue;
                     }
-                    // The violation needs this value to fail `additional`, but `accepts_value` asks
-                    // about every value equal to it: under Draft 4 `1` equals `1.0`, which an
-                    // integer schema rejects while `1` passes. Only a schema accepting neither
-                    // fails the value; less than that leaves it undecided.
-                    if rejects_value(additional, value, ctx) {
-                        satisfied = Verdict::Accepts;
-                        break;
-                    }
-                    if accepts_value(additional, value, UncheckableKeyword::Undecided, ctx)
-                        != Verdict::Accepts
-                    {
-                        satisfied = Verdict::Unknown;
+                    match accepts_value(additional, value, UncheckableKeyword::Undecided, ctx) {
+                        Verdict::Rejects => {
+                            satisfied = Verdict::Accepts;
+                            break;
+                        }
+                        Verdict::Unknown => satisfied = Verdict::Unknown,
+                        Verdict::Accepts => {}
                     }
                 }
                 match satisfied {
@@ -6484,14 +6477,13 @@ fn restrict_object_member(
                     if !matches_key(pattern, key, ctx) {
                         continue;
                     }
-                    if rejects_value(schema, value, ctx) {
-                        satisfied = Verdict::Accepts;
-                        break;
-                    }
-                    if accepts_value(schema, value, UncheckableKeyword::Undecided, ctx)
-                        != Verdict::Accepts
-                    {
-                        satisfied = Verdict::Unknown;
+                    match accepts_value(schema, value, UncheckableKeyword::Undecided, ctx) {
+                        Verdict::Rejects => {
+                            satisfied = Verdict::Accepts;
+                            break;
+                        }
+                        Verdict::Unknown => satisfied = Verdict::Unknown,
+                        Verdict::Accepts => {}
                     }
                 }
                 match satisfied {
@@ -6563,8 +6555,19 @@ fn object_leaf_accepts(
     {
         return Verdict::Rejects;
     }
+    // A name schema [`accepts_key`] leaves on the object is read against the key like any value.
+    let accepts_name = |names: &Schema, key: &String| match accepts_key(names, key, ctx) {
+        Verdict::Unknown => accepts_in_form(
+            names,
+            &Value::String(key.clone()),
+            UncheckableKeyword::Undecided,
+            form,
+            ctx,
+        ),
+        verdict @ (Verdict::Accepts | Verdict::Rejects) => verdict,
+    };
     let keys = match &leaf.property_names {
-        Some(names) => Verdict::all(map.keys().map(|key| accepts_key(names, key, ctx))),
+        Some(names) => Verdict::all(map.keys().map(|key| accepts_name(names, key))),
         None => Verdict::Accepts,
     };
     if keys == Verdict::Rejects {
@@ -6574,7 +6577,7 @@ fn object_leaf_accepts(
         ObjectViolation::NameFails(violated) => {
             let mut satisfied = Verdict::Rejects;
             for key in map.keys() {
-                match accepts_key(violated, key, ctx) {
+                match accepts_name(violated, key) {
                     Verdict::Rejects => return Verdict::Accepts,
                     Verdict::Unknown => satisfied = Verdict::Unknown,
                     Verdict::Accepts => {}

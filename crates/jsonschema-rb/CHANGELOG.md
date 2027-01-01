@@ -104,6 +104,7 @@
 - Two branches per property instead of one in `JSONSchema.canonicalize` output for a `not` over an object with 60 or more required `$ref` properties.
 - `JSONSchema::Canonical.find_always_valid` listing `additionalItems` in Draft 2020-12, which ignores it.
 - `JSONSchema.canonicalize` leaving a whole document unsimplified when merging a recursive definition takes it off its reference cycle.
+- Wrong `CanonicalSchema#covers` and `JSONSchema.canonicalize` results for some `oneOf`s of overlapping objects and Draft 4 `integer`s.
 - `JSONSchema.canonicalize` leaving a whole document unsimplified when a recursive definition accepts every value or none through a `$ref` beside it in `allOf`.
 - `JSONSchema.canonicalize` and `CanonicalSchema#intersect` output changing when canonicalized again, for unions of objects whose properties are `$ref`s.
 - Panic in `CanonicalSchema#covers` for some schemas with nested `not` and `$ref`s.

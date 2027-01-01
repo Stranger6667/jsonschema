@@ -170,6 +170,11 @@ fn accepts_name(leaf: &ObjectLeaf, key: &str, ctx: &CanonicalizationContext) -> 
     })
 }
 
+/// Whether `schema` rejects `value`.
+fn rejects(schema: &Schema, value: &Value, ctx: &CanonicalizationContext) -> bool {
+    algebra::accepts_value(schema, value, UncheckableKeyword::Undecided, ctx) == Verdict::Rejects
+}
+
 /// Keys to build a candidate object out of: the ones the leaf requires, then names its constraints
 /// accept, up to `minProperties`.
 ///
@@ -237,7 +242,7 @@ fn violating_entry<'a>(
     let reaches = |key: &str| {
         holds(ctx, || match violation {
             ObjectViolation::NameFails(names) => {
-                algebra::rejects_value(names, &Value::String(key.to_string()), ctx)
+                rejects(names, &Value::String(key.to_string()), ctx)
             }
             ObjectViolation::UndeclaredValueFails {
                 names, patterns, ..
@@ -379,7 +384,7 @@ fn failing_value<'a>(
     walk: &Walk<'a, '_>,
 ) -> Option<Value> {
     let ctx = walk.ctx();
-    let fails = |value: &Value| holds(ctx, || algebra::rejects_value(rule, value, ctx));
+    let fails = |value: &Value| holds(ctx, || rejects(rule, value, ctx));
     let found = match key_schema {
         Some(schema) => {
             let mut found = None;

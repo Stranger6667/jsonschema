@@ -521,24 +521,10 @@ fn sides_disagree(
 /// whatever a checker says about a keyword this draft has none for.
 fn refutes(value: &Value, operands: &Operands<'_>, ctx: &CanonicalizationContext) -> bool {
     algebra::computed_exactly(ctx, || {
-        algebra::accepts_written_value(
-            operands.covered,
-            value,
-            UncheckableKeyword::Undecided,
-            ctx,
-        ) == Verdict::Accepts
-            && algebra::accepts_value(
-                operands.covering,
-                value,
-                UncheckableKeyword::Undecided,
-                ctx,
-            ) == Verdict::Rejects
-            // Draft 4 accepts `1` where it rejects `1.0`, which the check above reads as a
-            // rejection of the pair.
-            && (ctx.integer_valued_numbers_are_integers()
-                || algebra::rejects_value(operands.covering, value, ctx))
-            // The rejection may rest on a keyword without a checker read as one that fails.
-            && !algebra::value_reaches_uncheckable_keyword(operands.covering, value, ctx)
+        algebra::accepts_written_value(operands.covered, value, UncheckableKeyword::Undecided, ctx)
+            == Verdict::Accepts
+            && algebra::accepts_value(operands.covering, value, UncheckableKeyword::Undecided, ctx)
+                == Verdict::Rejects
     })
     .unwrap_or(false)
 }

@@ -1376,21 +1376,27 @@ impl CanonicalSchema {
         }
         // Only a value `other` accepts and this schema rejects refutes the coverage, so the
         // refutation rests on such a value rather than on the proof above having failed. A form
-        // listing its members hands them over; every other one leaves the difference to say whether
-        // any value is left over at all.
+        // listing its members hands them over, and accepting every one of them proves the coverage;
+        // every other form leaves the difference to say whether any value is left over at all.
         if let Some(values) = merged.right.kind().finite_values() {
-            // A member counts against coverage only when this schema accepts no value equal to
-            // it (neither `1` nor `1.0`): under Draft 4 the intersection narrows `1` to the
-            // integer type, which still accepts `1`.
             // Probed, so what the scan approximated does not decide the results after it.
-            let (refuted, inexact) =
-                context.probe(|| {
-                    Verdict::from_bool(values.iter().any(|value| {
-                        algebra::rejects_value(&merged.left, value.as_value(), &context)
-                    }))
-                });
-            let refuted = if inexact { Verdict::Unknown } else { refuted };
-            if let Some(result) = decided(refuted, Containment::No) {
+            let (accepted, inexact) = context.probe(|| {
+                Verdict::all(values.iter().map(|value| {
+                    algebra::accepts_value(
+                        &merged.left,
+                        value.as_value(),
+                        UncheckableKeyword::Undecided,
+                        &context,
+                    )
+                }))
+            });
+            let accepted = if inexact { Verdict::Unknown } else { accepted };
+            let result = match accepted {
+                Verdict::Accepts => decided(Verdict::Accepts, Containment::Yes),
+                Verdict::Rejects => decided(Verdict::Accepts, Containment::No),
+                Verdict::Unknown => decided(Verdict::Unknown, Containment::No),
+            };
+            if let Some(result) = result {
                 return Ok(result);
             }
         }

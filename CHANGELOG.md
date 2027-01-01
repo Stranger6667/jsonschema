@@ -118,6 +118,7 @@
 #### Canonicalization
 
 - Panic in `CanonicalSchema::covers` for some schemas with nested `not` and `$ref`s.
+- Wrong `CanonicalSchema::covers` and `canonicalize` results for some `oneOf`s of overlapping objects and Draft 4 `integer`s.
 - Stack overflow in `CanonicalSchema::intersect`, `union`, `subtract` and `negate` for some recursive schemas.
 - Stack overflow in `canonicalize` for `unevaluatedProperties` or `unevaluatedItems` beside a long chain of `$ref`s.
 - `canonicalize` and `CanonicalSchema::intersect` output changing when canonicalized again, for unions of objects whose properties are `$ref`s.
