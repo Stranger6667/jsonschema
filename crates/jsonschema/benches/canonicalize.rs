@@ -121,10 +121,14 @@ mod bench {
     fn chain_of_nested_all_of(levels: usize) -> Value {
         let mut schema = json!({"properties": {format!("p{levels}"): {"type": "integer"}}});
         for i in (0..levels).rev() {
-            schema = json!({
-                "properties": {format!("p{i}"): {"type": "integer"}},
-                "allOf": [schema],
-            });
+            // `json!` would copy all levels below at every level.
+            let mut level = Map::new();
+            level.insert(
+                "properties".to_string(),
+                json!({format!("p{i}"): {"type": "integer"}}),
+            );
+            level.insert("allOf".to_string(), Value::Array(vec![schema]));
+            schema = Value::Object(level);
         }
         schema
     }
