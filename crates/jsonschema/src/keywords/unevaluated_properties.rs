@@ -1047,14 +1047,14 @@ impl<F: Json> ConditionalValidators<F> {
 fn compile_property_validators<'a, F: Json>(
     ctx: &compiler::Context<'_, F>,
     parent: &'a Map<String, Value>,
-    root: bool,
 ) -> Result<PropertyValidators<F>, ValidationError<'a>> {
     let deferred = ctx.deferred_property_targets();
     let pending = Arc::new(OnceLock::new());
-    fill_property_validators(ctx, parent, root, &pending)?;
+    fill_property_validators(ctx, parent, true, &pending)?;
     ctx.compile_deferred_property_targets(deferred)?;
-    // References back into this schema hold the cell weakly, so the copy keeps it for them
-    if Arc::weak_count(&pending) > 0 {
+    // References back into this schema hold the cell weakly, so the copy keeps it for them and for
+    // the targets still deferred
+    if Arc::weak_count(&pending) > 0 || Arc::strong_count(&pending) > 1 {
         let mut validators = expect_initialized(&pending).clone();
         validators.referenced = Some(pending);
         return Ok(validators);
@@ -1071,11 +1071,14 @@ fn compile_subschema<'a, F: Json>(
     ctx: &compiler::Context<'_, F>,
     schema: &'a Map<String, Value>,
 ) -> Result<PropertySubschema<F>, ValidationError<'a>> {
-    let compile = || compile_property_validators(ctx, schema, false);
+    let compile = || {
+        let validators = Arc::new(OnceLock::new());
+        fill_property_validators(ctx, schema, false, &validators).map(|()| validators)
+    };
     let validators = if unevaluated::keyword(ctx, schema, "unevaluatedProperties").is_some() {
         ctx.property_validators_for_subschema(schema, compile)?
     } else {
-        Arc::new(OnceLock::from(compile()?))
+        compile()?
     };
     Ok(Subschema::new(validators))
 }
@@ -1617,7 +1620,7 @@ impl UnevaluatedPropertiesValidator {
         parent: &'a Map<String, Value>,
     ) -> CompilationResult<'a, F> {
         let validators =
-            compile_property_validators(ctx, parent, true).map_err(ValidationError::to_owned)?;
+            compile_property_validators(ctx, parent).map_err(ValidationError::to_owned)?;
         let own = checked_by_unevaluated(ctx, parent)
             .map(|properties| SmallPropertiesValidator::new(ctx, properties))
             .transpose()

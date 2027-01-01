@@ -227,6 +227,47 @@ fn unevaluated_in_every_definition_schema(keyword: &str) -> Value {
     })
 }
 
+/// `definitions` at the end of a chain of `allOf` under `unevaluatedItems`, entered at `First`.
+fn chain_into(definitions: &Value) -> Value {
+    let mut definitions = definitions
+        .as_object()
+        .expect("definitions are an object")
+        .clone();
+    for idx in 0..CYCLE_LENGTH {
+        let next = if idx + 1 < CYCLE_LENGTH {
+            format!("#/$defs/C{}", idx + 1)
+        } else {
+            "#/$defs/First".to_string()
+        };
+        definitions.insert(format!("C{idx}"), json!({"allOf": [{"$ref": next}]}));
+    }
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": definitions,
+        "$ref": "#/$defs/C0",
+        "unevaluatedItems": {}
+    })
+}
+
+/// A definition that refers to both definitions of a cycle.
+fn two_references_into_cycle_schema() -> Value {
+    chain_into(&json!({
+        "First": {"$ref": "#/$defs/Second", "allOf": [{"allOf": [{"$ref": "#/$defs/Third"}]}]},
+        "Second": {"allOf": [{"$ref": "#/$defs/Third", "leak-probe": true}]},
+        "Third": {"$ref": "#/$defs/Second"}
+    }))
+}
+
+/// A cycle back to the root through subschemas with their own `unevaluatedItems` and
+/// `unevaluatedProperties`.
+fn nested_unevaluated_in_cycle_schema() -> Value {
+    chain_into(&json!({
+        "First": {"allOf": [{"$ref": "#/$defs/Second", "unevaluatedItems": {}}]},
+        "Second": {"allOf": [{"$ref": "#/$defs/Third", "leak-probe": true}]},
+        "Third": {"allOf": [{"$ref": "#"}], "unevaluatedProperties": {}}
+    }))
+}
+
 fn run_validator(probe: Arc<DropProbe>, schema: &Value, instance: &Value) {
     let validator = jsonschema::options()
         .with_keyword("leak-probe", move |_, _, _| {
@@ -292,6 +333,8 @@ fn ref_cycle_through_deferred_target_releases_tree_on_drop(schema: &Value) {
 #[test_case(&unevaluated_root_through_then_schema(), &json!({"a": 1}); "back to the schema with unevaluatedProperties")]
 #[test_case(&unevaluated_in_every_definition_schema("unevaluatedProperties"), &json!({"a": 1}); "unevaluatedProperties in every definition")]
 #[test_case(&unevaluated_in_every_definition_schema("unevaluatedItems"), &json!([1]); "unevaluatedItems in every definition")]
+#[test_case(&two_references_into_cycle_schema(), &json!([1]); "two references into the cycle")]
+#[test_case(&nested_unevaluated_in_cycle_schema(), &json!([1]); "nested unevaluated keywords in the cycle")]
 fn ref_cycle_under_unevaluated_releases_tree_on_drop(schema: &Value, instance: &Value) {
     let probe = Arc::new(DropProbe);
     let weak: Weak<DropProbe> = Arc::downgrade(&probe);

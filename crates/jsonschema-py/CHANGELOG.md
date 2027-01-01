@@ -66,6 +66,7 @@
 - Panic during validation for schemas with `unevaluatedProperties` and recursive references under `patternProperties`.
 - Wrong results and exponential validation time for recursive schemas on a `dict` or `list` that contains itself.
 - Stack overflow during validation for schemas with `unevaluatedProperties` that refer back to themselves through `not` inside `if`.
+- Stack overflow when building a validator for schemas with long chains of definitions under `unevaluatedProperties` or `unevaluatedItems`.
 
 #### Exponential time and high memory use
 
@@ -78,6 +79,7 @@
 - Memory use growing with the square of the depth when building a validator for nested `not`.
 - Slow build and high memory use for schemas where many definitions with `unevaluatedProperties` or `unevaluatedItems` refer to each other.
 - Memory use growing with the square of the number of `allOf`, `anyOf` or `oneOf` branches when building a validator for branches with the same `$ref`.
+- Memory leak for some schemas with `$ref` cycles at the end of long chains of definitions under `unevaluatedProperties` or `unevaluatedItems`.
 - Exponential validation time for nested schemas that each check the same value with `unevaluatedProperties` or `unevaluatedItems`.
 - Exponential validation time for schemas where many `$ref`s lead to the same definition.
 
