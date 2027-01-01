@@ -277,6 +277,75 @@
     ]
   },
   {
+    "description": "a reference drops an excluded reference that a required constant tells apart from it",
+    "schemas": [
+      {"allOf": [{"$ref": "#/$defs/cat"}, {"not": {"$ref": "#/$defs/dog"}}], "$defs": {"cat": {"type": "object", "properties": {"kind": {"const": "cat"}, "name": {"type": "string"}}, "required": ["kind"]}, "dog": {"type": "object", "properties": {"kind": {"const": "dog"}, "breed": {"type": "string"}, "size": {"type": "number"}}, "required": ["kind"]}}},
+      {"oneOf": [{"$ref": "#/$defs/dog"}, {"$ref": "#/$defs/cat"}, {"$ref": "#/$defs/dog"}], "$defs": {"cat": {"type": "object", "properties": {"kind": {"const": "cat"}, "name": {"type": "string"}}, "required": ["kind"]}, "dog": {"type": "object", "properties": {"kind": {"const": "dog"}, "breed": {"type": "string"}, "size": {"type": "number"}}, "required": ["kind"]}}},
+      {"$ref": "#/$defs/cat", "$defs": {"cat": {"type": "object", "properties": {"kind": {"const": "cat"}, "name": {"type": "string"}}, "required": ["kind"]}}}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/cat", "$defs": {"cat": {"type": "object", "properties": {"kind": {"const": "cat"}, "name": {"type": "string"}}, "required": ["kind"]}}},
+    "tests": [
+      {"data": {"kind": "cat"}, "valid": true},
+      {"data": {"kind": "cat", "breed": 1}, "valid": true},
+      {"data": {"kind": "cat", "name": 1}, "valid": false},
+      {"data": {"kind": "dog"}, "valid": false},
+      {"data": 1, "valid": false}
+    ]
+  },
+  {
+    "description": "a reference drops an excluded reference that a constant required there alone tells apart from it",
+    "schema": {"allOf": [{"$ref": "#/$defs/cat"}, {"not": {"$ref": "#/$defs/dog"}}], "$defs": {"cat": {"type": "object", "properties": {"kind": {"const": "cat"}, "name": {"type": "string"}}}, "dog": {"type": "object", "properties": {"kind": {"const": "dog"}, "breed": {"type": "string"}, "size": {"type": "number"}}, "required": ["kind"]}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/cat", "$defs": {"cat": {"type": "object", "properties": {"kind": {"const": "cat"}, "name": {"type": "string"}}}}},
+    "tests": [
+      {"data": {}, "valid": true},
+      {"data": {"breed": 1}, "valid": true},
+      {"data": {"kind": "cat", "size": "large"}, "valid": true},
+      {"data": {"kind": "dog"}, "valid": false},
+      {"data": 1, "valid": false}
+    ]
+  },
+  {
+    "description": "a choice of references drops an excluded reference that shares no value with them",
+    "schemas": [
+      {"oneOf": [{"$ref": "#/$defs/cat"}, {"$ref": "#/$defs/bird"}, {"$ref": "#/$defs/dog"}, {"$ref": "#/$defs/dog"}], "$defs": {"pet": {"required": ["kind"]}, "cat": {"allOf": [{"$ref": "#/$defs/pet"}, {"type": "object", "properties": {"kind": {"const": "cat"}}}]}, "bird": {"allOf": [{"$ref": "#/$defs/pet"}, {"type": "object", "properties": {"kind": {"const": "bird"}}}]}, "dog": {"type": "object", "properties": {"kind": {"const": "dog"}, "breed": {"type": "string"}}, "required": ["kind"]}}},
+      {"allOf": [{"oneOf": [{"$ref": "#/$defs/cat"}, {"$ref": "#/$defs/bird"}]}, {"not": {"$ref": "#/$defs/dog"}}], "$defs": {"pet": {"required": ["kind"]}, "cat": {"allOf": [{"$ref": "#/$defs/pet"}, {"type": "object", "properties": {"kind": {"const": "cat"}}}]}, "bird": {"allOf": [{"$ref": "#/$defs/pet"}, {"type": "object", "properties": {"kind": {"const": "bird"}}}]}, "dog": {"type": "object", "properties": {"kind": {"const": "dog"}, "breed": {"type": "string"}}, "required": ["kind"]}}},
+      {"anyOf": [{"$ref": "#/$defs/cat"}, {"$ref": "#/$defs/bird"}], "$defs": {"cat": {"type": "object", "properties": {"kind": {"const": "cat"}}, "required": ["kind"]}, "bird": {"type": "object", "properties": {"kind": {"const": "bird"}}, "required": ["kind"]}}}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"$ref": "#/$defs/bird"}, {"$ref": "#/$defs/cat"}], "$defs": {"bird": {"type": "object", "properties": {"kind": {"const": "bird"}}, "required": ["kind"]}, "cat": {"type": "object", "properties": {"kind": {"const": "cat"}}, "required": ["kind"]}}},
+    "tests": [
+      {"data": {"kind": "cat"}, "valid": true},
+      {"data": {"kind": "bird", "breed": 1}, "valid": true},
+      {"data": {"kind": "dog"}, "valid": false},
+      {"data": {"breed": 1}, "valid": false},
+      {"data": 1, "valid": false}
+    ]
+  },
+  {
+    "description": "a reference to a schema without a type drops the keywords it repeats",
+    "schemas": [
+      {"$ref": "#/$defs/pet", "properties": {"name": {"type": "string"}}, "$defs": {"pet": {"properties": {"kind": {"type": "string"}, "name": {"type": "string"}}, "required": ["kind"]}}},
+      {"$ref": "#/$defs/pet", "$defs": {"pet": {"properties": {"kind": {"type": "string"}, "name": {"type": "string"}}, "required": ["kind"]}}}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/pet", "$defs": {"pet": {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "properties": {"kind": {"type": "string"}, "name": {"type": "string"}}, "required": ["kind"]}]}}},
+    "tests": [
+      {"data": {"kind": "cat", "name": "Tom"}, "valid": true},
+      {"data": {"kind": "cat", "name": 1}, "valid": false},
+      {"data": {"name": "Tom"}, "valid": false},
+      {"data": 1, "valid": true}
+    ]
+  },
+  {
+    "description": "a reference accepts every value together with the negation of its target",
+    "schema": {"not": {"oneOf": [{"$ref": "#/$defs/named"}, {"required": ["name"]}]}, "$defs": {"named": {"required": ["name"]}}},
+    "kind": "true",
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema"},
+    "tests": [
+      {"data": {"name": 1}, "valid": true},
+      {"data": {}, "valid": true},
+      {"data": 1, "valid": true}
+    ]
+  },
+  {
     "description": "same-document ref keeps a canonical reachable definition",
     "schema": {
       "$ref": "#/$defs/user",
