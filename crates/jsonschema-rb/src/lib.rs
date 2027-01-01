@@ -974,13 +974,20 @@ fn validator_cls_for(ruby: &Ruby, args: &[Value]) -> Result<RClass, Error> {
     let registry = kw.optional.0.flatten();
 
     let uri = if let Some(hash) = RHash::from_value(schema) {
-        hash.aref::<_, String>(ruby.str_new("$schema"))
-            .or_else(|_| hash.aref(ruby.to_symbol("$schema")))
-            .ok()
+        let declared = hash
+            .get(ruby.str_new("$schema"))
+            .or_else(|| hash.get(ruby.to_symbol("$schema")))
+            .map(|value| to_value(ruby, value))
+            .transpose()?;
+        match declared {
+            Some(serde_json::Value::String(uri)) => Some(uri),
+            _ => None,
+        }
     } else if let Some(rstring) = RString::from_value(schema) {
-        #[allow(unsafe_code)]
-        let bytes = unsafe { rstring.as_slice() };
-        let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| {
+        let text = Magnus::utf8_text(rstring).ok_or_else(|| {
+            Error::new(ruby.exception_encoding_error(), "String is not valid UTF-8")
+        })?;
+        let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
             Error::new(
                 ruby.exception_arg_error(),
                 format!("Invalid JSON string: {e}"),
@@ -1233,9 +1240,7 @@ define_draft_validator!(
 // A Ruby string holds JSON text; anything else is read in place.
 fn json_text_schema(schema: Value) -> Option<serde_json::Value> {
     let rstring = RString::from_value(schema)?;
-    #[allow(unsafe_code)]
-    let bytes = unsafe { rstring.as_slice() };
-    serde_json::from_slice(bytes).ok()
+    serde_json::from_str(&Magnus::utf8_text(rstring)?).ok()
 }
 
 // Checks against a compiled-in meta-schema, reading the Ruby object in place; `None` when `$schema`

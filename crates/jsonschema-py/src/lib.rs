@@ -5,32 +5,25 @@
 #![allow(clippy::doc_markdown)]
 #![allow(clippy::cast_sign_loss)]
 #![allow(clippy::cast_possible_wrap)]
-use std::{
-    any::Any,
-    borrow::Cow,
-    cell::RefCell,
-    fmt::Write as _,
-    io::Write,
-    panic::{self, AssertUnwindSafe},
-    sync::Arc,
-};
+use std::{borrow::Cow, cell::RefCell, fmt::Write as _, io::Write, sync::Arc};
 
 use ahash::AHashMap;
+use callback::{catch_raised, raise, read_instance, reported};
 use email::EmailOptions;
 #[cfg(not(target_arch = "wasm32"))]
 use http::HttpOptions;
 use jsonschema::{
     canonical::json::canonical_number,
     json::{
-        call_python, inspect, Array, Json, JsonNumber, JsonText, JsonTextDocument, JsonTextNode,
-        Node, NodeIdentity, Object, Pyo3,
+        call_python, Array, Json, JsonNumber, JsonText, JsonTextDocument, JsonTextNode, Node,
+        NodeIdentity, Object, Pyo3,
     },
     paths::{Location, LocationSegment},
     Draft, Retrieve, ValidationOptions,
 };
 use pyo3::{
     exceptions::{self, PyKeyError, PyValueError},
-    ffi::{PyImport_GetModule, PyList_New, PyList_SetItem, PyUnicode_AsUTF8AndSize, Py_DECREF},
+    ffi::{PyImport_GetModule, PyList_New, PyList_SetItem, Py_DECREF},
     intern,
     prelude::*,
     types::{PyAny, PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType},
@@ -38,13 +31,14 @@ use pyo3::{
 };
 use referencing::{parse_index, unescape_segment};
 use regex::{FancyRegexOptions, RegexOptions};
+use retriever::select_retriever;
 #[cfg(not(target_arch = "wasm32"))]
 use retriever::DetachedRetriever;
-use retriever::{into_retriever, Retriever};
 use ser::to_value;
 #[macro_use]
 extern crate pyo3_built;
 
+mod callback;
 mod canonical;
 mod clone;
 mod email;
@@ -941,7 +935,7 @@ fn plain_instance_at<'py>(
 
 fn is_plain_json(value: &Bound<'_, PyAny>, depth: u8) -> bool {
     // Deeper values, cycles included, keep the conversion that reports the recursion limit.
-    if depth == ser::RECURSION_LIMIT {
+    if depth == Pyo3::RECURSION_LIMIT {
         return false;
     }
     if value.is_none()
@@ -1094,10 +1088,6 @@ pub(crate) fn get_draft(draft: u8) -> PyResult<Draft> {
     }
 }
 
-thread_local! {
-    static LAST_FORMAT_ERROR: RefCell<Option<PyErr>> = const { RefCell::new(None) };
-}
-
 // Custom keyword validator - instantiated with (parent_schema, value, schema_path), must have validate(instance) method
 struct CustomKeyword {
     instance: Py<PyAny>,
@@ -1112,7 +1102,7 @@ impl CustomKeyword {
         call_python(
             || match self.instance.call_method1(py, "validate", (instance,)) {
                 Ok(_) => Ok(()),
-                Err(error) => Err(custom_error_with_cause(py, error)),
+                Err(error) => Err(raised_as_error(py, error)),
             },
         )
     }
@@ -1121,6 +1111,7 @@ impl CustomKeyword {
         call_python(|| {
             self.instance
                 .call_method1(instance.py(), "validate", (instance,))
+                .map_err(reported)
                 .is_ok()
         })
     }
@@ -1131,28 +1122,25 @@ impl CustomKeyword {
     ) -> Box<dyn Iterator<Item = jsonschema::ValidationError<'i>> + 'i> {
         let py = instance.py();
         call_python(|| {
-            // Without an `iter_errors` method, fall back to the single-error `validate` path.
-            if !self
-                .instance
-                .bind(py)
-                .hasattr("iter_errors")
-                .unwrap_or(false)
-            {
-                return boxed_error_iter(self.validate_object(instance).err());
-            }
-            let iterable = match self.instance.call_method1(py, "iter_errors", (instance,)) {
-                Ok(iterable) => iterable,
-                Err(error) => return boxed_error_iter(Some(custom_error_with_cause(py, error))),
+            let iterable = match self.instance.bind(py).getattr_opt("iter_errors") {
+                Ok(Some(iter_errors)) => iter_errors.call1((instance,)),
+                // Without an `iter_errors` method, fall back to the single-error `validate` path.
+                Ok(None) => return boxed_error_iter(self.validate_object(instance).err()),
+                Err(error) => Err(error),
             };
-            let iterator = match iterable.bind(py).try_iter() {
+            let iterable = match iterable {
+                Ok(iterable) => iterable,
+                Err(error) => return boxed_error_iter(Some(raised_as_error(py, error))),
+            };
+            let iterator = match iterable.try_iter() {
                 Ok(iterator) => iterator,
-                Err(error) => return boxed_error_iter(Some(custom_error_with_cause(py, error))),
+                Err(error) => return boxed_error_iter(Some(raised_as_error(py, error))),
             };
             let mut errors = Vec::new();
             for item in iterator {
                 let error = match item {
                     Ok(item) => custom_error_with_cause(py, PyErr::from_value(item)),
-                    Err(error) => custom_error_with_cause(py, error),
+                    Err(error) => raised_as_error(py, error),
                 };
                 errors.push(error);
             }
@@ -1200,14 +1188,9 @@ impl<'i> jsonschema::Keyword<'i, JsonText> for CustomKeyword {
 }
 
 // What a keyword reads. An instance Python cannot hold, such as an integer past
-// `sys.get_int_max_str_digits()`, raises as `json.loads` does: the panic carries the error to
-// `handle_format_checked_panic`, which re-raises it.
+// `sys.get_int_max_str_digits()`, raises as `json.loads` does.
 fn keyword_instance<'py>(py: Python<'py>, node: &JsonTextNode<'_>) -> Bound<'py, PyAny> {
-    text_node_to_python(py, node).unwrap_or_else(|error| {
-        LAST_FORMAT_ERROR.with(|last| *last.borrow_mut() = Some(error));
-        std::panic::set_hook(Box::new(|_| {}));
-        panic!("Building the instance failed")
-    })
+    text_node_to_python(py, node).unwrap_or_else(|error| raise(error))
 }
 
 // What `json.loads` builds: members in document order, `int` for integers, `float` otherwise.
@@ -1255,6 +1238,11 @@ fn text_node_to_python<'py>(
 fn custom_error_with_cause<'i>(py: Python<'_>, error: PyErr) -> jsonschema::ValidationError<'i> {
     let message = error.value(py).to_string();
     jsonschema::ValidationError::custom(message).with_source(error)
+}
+
+// The error of a keyword that raised `error`.
+fn raised_as_error<'i>(py: Python<'_>, error: PyErr) -> jsonschema::ValidationError<'i> {
+    custom_error_with_cause(py, reported(error))
 }
 
 fn boxed_error_iter<'i>(
@@ -1310,19 +1298,9 @@ fn known_formats(draft: u8, formats: Option<&Bound<'_, PyDict>>) -> PyResult<Vec
         .collect())
 }
 
-// A format check's result; a Python error is stored and re-raised once validation unwinds.
+// A format check's result. An exception the check raises ends the validation.
 fn format_outcome(check: impl FnOnce(Python<'_>) -> PyResult<bool>) -> bool {
-    match call_python(|| Python::attach(check)) {
-        Ok(valid) => valid,
-        Err(error) => {
-            LAST_FORMAT_ERROR.with(|last| {
-                *last.borrow_mut() = Some(error);
-            });
-            std::panic::set_hook(Box::new(|_| {}));
-            // Caught by `handle_format_checked_panic`, which re-raises the stored error
-            panic!("Format checker failed")
-        }
-    }
+    call_python(|| Python::attach(check)).unwrap_or_else(|error| raise(error))
 }
 
 fn make_options<'a, F: Json>(
@@ -1361,25 +1339,17 @@ where
         options = options.with_vocabulary(vocabulary);
     }
     let offline = offline.unwrap_or(false);
-    if offline && retriever.is_some() {
-        return Err(exceptions::PyValueError::new_err(
-            "`offline` cannot be used together with `retriever`",
-        ));
-    }
-    let retriever_was_provided = retriever.is_some();
+    let retriever = Python::attach(|py| select_retriever(py, retriever, registry, offline))?;
     if let Some(formats) = formats {
-        for (name, callback) in formats.iter() {
+        for (name, callback) in Pyo3::read_options(formats)? {
             if let Ok(number_format) = callback.cast::<NumberFormat>() {
                 let check = number_format.get().check.clone_ref(callback.py());
-                options = options.with_number_format(
-                    name.to_string(),
-                    move |number: &serde_json::Number| {
-                        format_outcome(|py| {
-                            let number = number_to_python(py, number)?;
-                            check.call1(py, (number,))?.is_truthy(py)
-                        })
-                    },
-                );
+                options = options.with_number_format(name, move |number: &serde_json::Number| {
+                    format_outcome(|py| {
+                        let number = number_to_python(py, number)?;
+                        check.call1(py, (number,))?.is_truthy(py)
+                    })
+                });
                 continue;
             }
             if !callback.is_callable() {
@@ -1388,7 +1358,7 @@ where
                 )));
             }
             let callback: Py<PyAny> = callback.clone().unbind();
-            options = options.with_format(name.to_string(), move |value: &str| {
+            options = options.with_format(name, move |value: &str| {
                 format_outcome(|py| {
                     let value = PyString::new(py, value);
                     callback.call(py, (value,), None)?.is_truthy(py)
@@ -1396,17 +1366,7 @@ where
             });
         }
     }
-    if let Some(retriever) = retriever {
-        let func = into_retriever(retriever)?;
-        options = options.with_retriever(Retriever { func });
-    }
     if let Some(registry) = registry {
-        if !retriever_was_provided && !offline {
-            if let Some(registry_retriever) = registry.retriever() {
-                let func = Python::attach(|py| into_retriever(registry_retriever.bind(py)))?;
-                options = options.with_retriever(Retriever { func });
-            }
-        }
         options = options.with_registry(registry.inner.as_ref());
     }
     if let Some(base_uri) = base_uri {
@@ -1476,24 +1436,26 @@ where
         ));
     }
     // After `http_options`, which sets a retriever too.
+    if let Some(retriever) = retriever {
+        options = options.with_retriever(retriever);
+    }
     if offline {
         options = options.offline();
     }
     if let Some(keywords) = keywords {
-        for (name, callback) in keywords.iter() {
-            let name_str = name.to_string();
+        for (name, callback) in Pyo3::read_options(keywords)? {
             if !callback.is_callable() {
                 return Err(exceptions::PyValueError::new_err(format!(
-                    "Keyword validator for '{name_str}' must be a callable",
+                    "Keyword validator for '{name}' must be a callable",
                 )));
             }
 
             let callback: Py<PyAny> = callback.clone().unbind();
-            let name_for_closure = name_str.clone();
+            let name_for_closure = name.clone();
 
             // Instantiate with (parent_schema, value, schema_path), must have validate(instance) method
             options = options.with_keyword(
-                name_str,
+                name,
                 move |parent: &serde_json::Map<String, serde_json::Value>,
                       value: &serde_json::Value,
                       path: jsonschema::paths::Location| {
@@ -1529,8 +1491,9 @@ where
                         match callback.call1(py, (py_schema, py_value, py_path_list)) {
                             Ok(instance) => Ok(Box::new(CustomKeyword { instance })
                                 as Box<dyn for<'i> jsonschema::Keyword<'i, F>>),
-                            Err(e) => Err(jsonschema::ValidationError::custom(format!(
-                                "Failed to instantiate keyword class '{name_for_error}': {e}"
+                            Err(error) => Err(jsonschema::ValidationError::custom(format!(
+                                "Failed to instantiate keyword class '{name_for_error}': {}",
+                                reported(error)
                             ))),
                         }
                     })
@@ -1539,17 +1502,6 @@ where
         }
     }
     Ok(options)
-}
-
-// Errors the `Pyo3` representation recorded while reading the instance, since validation cannot
-// return them. A recorded error outranks whatever `run` produced: building a validation error can
-// itself hit an unreadable part of the instance, and that error is the accurate one.
-fn surface_pending_errors<T>(
-    instance: &Bound<'_, PyAny>,
-    holding: bool,
-    run: impl FnMut() -> PyResult<T>,
-) -> PyResult<T> {
-    inspect(instance.as_borrowed(), holding, run)?
 }
 
 // Custom formats and keywords run Python code mid-validation, which may drop parts of the instance
@@ -1566,18 +1518,14 @@ fn iter_on_error(
     mask: Option<&str>,
     holding: bool,
 ) -> PyResult<ValidationErrorIter> {
-    surface_pending_errors(instance, holding, || {
-        let node = instance.as_borrowed();
-        panic::catch_unwind(AssertUnwindSafe(|| {
-            collect_errors(
-                py,
-                validator.iter_errors(node),
-                mask,
-                InstanceRoot::Object(instance),
-            )
-        }))
-        .map_err(handle_format_checked_panic)?
-    })
+    read_instance(instance, holding, || {
+        collect_errors(
+            py,
+            validator.iter_errors(instance.as_borrowed()),
+            mask,
+            InstanceRoot::Object(instance),
+        )
+    })?
 }
 
 fn raise_on_error(
@@ -1587,23 +1535,17 @@ fn raise_on_error(
     mask: Option<&str>,
     holding: bool,
 ) -> PyResult<()> {
-    surface_pending_errors(instance, holding, || {
-        let node = instance.as_borrowed();
-        let error = panic::catch_unwind(AssertUnwindSafe(|| validator.validate(node)))
-            .map_err(handle_format_checked_panic)?
-            .err();
-        error.map_or_else(
-            || Ok(()),
-            |err| {
-                Err(into_py_err(
-                    py,
-                    err,
-                    mask,
-                    Some(InstanceRoot::Object(instance)),
-                )?)
-            },
-        )
-    })
+    read_instance(instance, holding, || {
+        let Err(error) = validator.validate(instance.as_borrowed()) else {
+            return Ok(());
+        };
+        Err(into_py_err(
+            py,
+            error,
+            mask,
+            Some(InstanceRoot::Object(instance)),
+        )?)
+    })?
 }
 
 fn is_ascii_number(s: &str) -> bool {
@@ -1723,13 +1665,10 @@ fn is_valid(
         vocabularies,
         offline,
     )?;
-    let schema = ser::to_value(schema)?;
-    match options.build(&schema) {
-        Ok(validator) => surface_pending_errors(instance, runs_python(formats, keywords), || {
-            panic::catch_unwind(AssertUnwindSafe(|| {
-                Ok(validator.is_valid(instance.as_borrowed()))
-            }))
-            .map_err(handle_format_checked_panic)?
+    let schema = to_value(schema)?;
+    match catch_raised(|| options.build(&schema))? {
+        Ok(validator) => read_instance(instance, runs_python(formats, keywords), || {
+            validator.is_valid(instance.as_borrowed())
         }),
         Err(error) => Err(into_py_err(py, error, mask.as_deref(), None)?),
     }
@@ -1781,8 +1720,8 @@ fn validate(
         vocabularies,
         offline,
     )?;
-    let schema = ser::to_value(schema)?;
-    match options.build(&schema) {
+    let schema = to_value(schema)?;
+    match catch_raised(|| options.build(&schema))? {
         Ok(validator) => raise_on_error(
             py,
             &validator,
@@ -1839,8 +1778,8 @@ fn iter_errors(
         vocabularies,
         offline,
     )?;
-    let schema = ser::to_value(schema)?;
-    match options.build(&schema) {
+    let schema = to_value(schema)?;
+    match catch_raised(|| options.build(&schema))? {
         Ok(validator) => iter_on_error(
             py,
             &validator,
@@ -1898,30 +1837,15 @@ fn evaluate(
         vocabularies,
         offline,
     )?;
-    let schema = ser::to_value(schema)?;
-    let validator = match options.build(&schema) {
+    let schema = to_value(schema)?;
+    let validator = match catch_raised(|| options.build(&schema))? {
         Ok(validator) => validator,
         Err(error) => return Err(into_py_err(py, error, mask.as_deref(), None)?),
     };
-    let evaluation = surface_pending_errors(instance, runs_python(formats, keywords), || {
-        panic::catch_unwind(AssertUnwindSafe(|| {
-            validator.evaluate(instance.as_borrowed())
-        }))
-        .map_err(handle_format_checked_panic)
+    let evaluation = read_instance(instance, runs_python(formats, keywords), || {
+        validator.evaluate(instance.as_borrowed())
     })?;
     Ok(PyEvaluation::new(evaluation, mask))
-}
-
-#[allow(clippy::needless_pass_by_value)]
-fn handle_format_checked_panic(err: Box<dyn Any + Send>) -> PyErr {
-    LAST_FORMAT_ERROR.with(|last| {
-        if let Some(err) = last.borrow_mut().take() {
-            let _ = panic::take_hook();
-            err
-        } else {
-            exceptions::PyRuntimeError::new_err(format!("Validation panicked: {err:?}"))
-        }
-    })
 }
 
 /// JsonTextValidator(schema, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)
@@ -2010,7 +1934,7 @@ impl JsonTextValidator {
             vocabularies,
             offline,
         )?;
-        match options.build(&schema) {
+        match catch_raised(|| options.build(&schema))? {
             Ok(validator) => Ok(Self { validator, mask }),
             Err(error) => Err(into_py_err(py, error, mask.as_deref(), None)?),
         }
@@ -2025,10 +1949,7 @@ impl JsonTextValidator {
     fn is_valid(&self, instance: &Bound<'_, PyAny>) -> PyResult<bool> {
         let text = json_text(instance)?;
         let document = parse_json_text(&text)?;
-        panic::catch_unwind(AssertUnwindSafe(|| {
-            self.validator.is_valid(document.root())
-        }))
-        .map_err(handle_format_checked_panic)
+        catch_raised(|| self.validator.is_valid(document.root()))
     }
     /// validate(instance)
     ///
@@ -2041,16 +1962,12 @@ impl JsonTextValidator {
     fn validate(&self, py: Python<'_>, instance: &Bound<'_, PyAny>) -> PyResult<()> {
         let text = json_text(instance)?;
         let document = parse_json_text(&text)?;
-        let error = panic::catch_unwind(AssertUnwindSafe(|| {
-            self.validator.validate(document.root()).err()
-        }))
-        .map_err(handle_format_checked_panic)?;
-        match error {
-            Some(error) => {
+        match catch_raised(|| self.validator.validate(document.root()))? {
+            Ok(()) => Ok(()),
+            Err(error) => {
                 let root = InstanceRoot::Text(document.root(), None);
                 Err(into_py_err(py, error, self.mask.as_deref(), Some(root))?)
             }
-            None => Ok(()),
         }
     }
     /// iter_errors(instance)
@@ -2068,15 +1985,14 @@ impl JsonTextValidator {
         let text = json_text(instance)?;
         let document = parse_json_text(&text)?;
         let children = TextChildren::default();
-        panic::catch_unwind(AssertUnwindSafe(|| {
+        catch_raised(|| {
             collect_errors(
                 py,
                 self.validator.iter_errors(document.root()),
                 self.mask.as_deref(),
                 InstanceRoot::Text(document.root(), Some(&children)),
             )
-        }))
-        .map_err(handle_format_checked_panic)?
+        })?
     }
     /// evaluate(instance)
     ///
@@ -2089,10 +2005,7 @@ impl JsonTextValidator {
     fn evaluate(&self, instance: &Bound<'_, PyAny>) -> PyResult<PyEvaluation> {
         let text = json_text(instance)?;
         let document = parse_json_text(&text)?;
-        let evaluation = panic::catch_unwind(AssertUnwindSafe(|| {
-            self.validator.evaluate(document.root())
-        }))
-        .map_err(handle_format_checked_panic)?;
+        let evaluation = catch_raised(|| self.validator.evaluate(document.root()))?;
         Ok(PyEvaluation::new(evaluation, self.mask.clone()))
     }
     fn __repr__(&self) -> &'static str {
@@ -2273,7 +2186,7 @@ fn validator_at<'py>(
         vocabularies,
         offline,
     )?;
-    match options.build_at(uri, pointer) {
+    match catch_raised(|| options.build_at(uri, pointer))? {
         Ok(validator) => Validator {
             validator,
             mask,
@@ -2330,7 +2243,7 @@ fn validator_map_for(
         vocabularies,
         offline,
     )?;
-    match options.build_map(&schema) {
+    match catch_raised(|| options.build_map(&schema))? {
         Ok(inner) => Ok(ValidatorMap {
             inner,
             mask,
@@ -2368,12 +2281,12 @@ fn bundle(
     base_uri: Option<String>,
     offline: Option<bool>,
 ) -> PyResult<Py<PyAny>> {
-    let schema_value = ser::to_value(schema)?;
+    let schema_value = to_value(schema)?;
     let options = make_options::<Pyo3>(
         draft, None, None, None, retriever, registry, base_uri, None, None, None, None, None,
         offline,
     )?;
-    match options.bundle(&schema_value) {
+    match catch_raised(|| options.bundle(&schema_value))? {
         Ok(bundled) => value_to_python(py, &bundled),
         Err(e @ jsonschema::ReferencingError::Unretrievable { .. }) => {
             Err(referencing_error_pyerr(py, e.to_string())?)
@@ -2410,12 +2323,12 @@ fn dereference(
     base_uri: Option<String>,
     offline: Option<bool>,
 ) -> PyResult<Py<PyAny>> {
-    let schema_value = ser::to_value(schema)?;
+    let schema_value = to_value(schema)?;
     let options = make_options::<Pyo3>(
         draft, None, None, None, retriever, registry, base_uri, None, None, None, None, None,
         offline,
     )?;
-    match options.dereference(&schema_value) {
+    match catch_raised(|| options.dereference(&schema_value))? {
         Ok(result) => value_to_python(py, &result),
         Err(e @ jsonschema::ReferencingError::Unretrievable { .. }) => {
             Err(referencing_error_pyerr(py, e.to_string())?)
@@ -2425,31 +2338,31 @@ fn dereference(
 }
 
 fn parse_schema_str(schema: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
-    let obj_ptr = schema.as_ptr();
-    let object_type = unsafe { pyo3::ffi::Py_TYPE(obj_ptr) };
-    if unsafe { object_type == types::STR_TYPE } {
-        let mut str_size: pyo3::ffi::Py_ssize_t = 0;
-        let ptr = unsafe { PyUnicode_AsUTF8AndSize(obj_ptr, &raw mut str_size) };
-        let slice = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), str_size as usize) };
-        serde_json::from_slice(slice)
-            .map_err(|error| PyValueError::new_err(format!("Invalid string: {error}")))
-    } else {
-        ser::to_value(schema)
-    }
+    let Ok(text) = schema.cast_exact::<PyString>() else {
+        return to_value(schema);
+    };
+    let text = text
+        .to_str()
+        .map_err(|error| PyValueError::new_err(format!("Invalid string: {error}")))?;
+    serde_json::from_str(text)
+        .map_err(|error| PyValueError::new_err(format!("Invalid string: {error}")))
 }
 
 fn meta_schema_uri(schema: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
-    if let Ok(dict) = schema.cast::<PyDict>() {
-        return Ok(dict
-            .get_item("$schema")
-            .ok()
-            .flatten()
-            .and_then(|uri| uri.extract().ok()));
-    }
-    Ok(parse_schema_str(schema)?
-        .get("$schema")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned))
+    let uri = if let Ok(dict) = schema.cast::<PyDict>() {
+        // Only the one member is read, as `parse_schema_str` reads it
+        match dict.get_item("$schema") {
+            Ok(Some(uri)) => to_value(&uri)?,
+            Err(error) if Pyo3::is_interruption(&error) => return Err(error),
+            Ok(None) | Err(_) => return Ok(None),
+        }
+    } else {
+        match parse_schema_str(schema)? {
+            serde_json::Value::Object(mut members) => members.remove("$schema").unwrap_or_default(),
+            _ => return Ok(None),
+        }
+    };
+    Ok(uri.as_str().map(str::to_owned))
 }
 
 /// validator_cls_for(schema, registry=None)
@@ -2528,7 +2441,7 @@ fn validator_for_impl(
         vocabularies,
         offline,
     )?;
-    match options.build(&schema) {
+    match catch_raised(|| options.build(&schema))? {
         Ok(validator) => Ok(Validator {
             validator,
             mask,
@@ -2610,13 +2523,9 @@ impl Validator {
     ///     >>> validator.is_valid(3)
     ///     False
     fn is_valid(&self, instance: &Bound<'_, PyAny>) -> PyResult<bool> {
-        // The panic is mapped after the call, so the call itself carries no `PyResult`.
-        inspect(instance.as_borrowed(), self.holding, || {
-            panic::catch_unwind(AssertUnwindSafe(|| {
-                self.validator.is_valid(instance.as_borrowed())
-            }))
-        })?
-        .map_err(handle_format_checked_panic)
+        read_instance(instance, self.holding, || {
+            self.validator.is_valid(instance.as_borrowed())
+        })
     }
     /// validate(instance)
     ///
@@ -2663,13 +2572,10 @@ impl Validator {
     ///     >>> validator.evaluate("oops").flag()["valid"]
     ///     False
     fn evaluate(&self, instance: &Bound<'_, PyAny>) -> PyResult<PyEvaluation> {
-        surface_pending_errors(instance, self.holding, || {
-            let evaluation = panic::catch_unwind(AssertUnwindSafe(|| {
-                self.validator.evaluate(instance.as_borrowed())
-            }))
-            .map_err(handle_format_checked_panic)?;
-            Ok(PyEvaluation::new(evaluation, self.mask.clone()))
-        })
+        let evaluation = read_instance(instance, self.holding, || {
+            self.validator.evaluate(instance.as_borrowed())
+        })?;
+        Ok(PyEvaluation::new(evaluation, self.mask.clone()))
     }
     fn __repr__(&self) -> &'static str {
         match self.validator.draft() {
@@ -2853,7 +2759,7 @@ mod meta {
         registry: Option<&crate::registry::Registry>,
     ) -> PyResult<bool> {
         let Some(registry) = registry else {
-            return crate::surface_pending_errors(schema, false, || {
+            return crate::read_instance(schema, false, || {
                 if let Some(result) = compiled_is_valid(schema) {
                     return result;
                 }
@@ -2864,9 +2770,9 @@ mod meta {
                         Ok(false)
                     }
                 }
-            });
+            })?;
         };
-        let schema = crate::ser::to_value(schema)?;
+        let schema = crate::to_value(schema)?;
         match jsonschema::meta::options()
             .with_registry(registry.inner.as_ref())
             .validate(&schema)
@@ -2919,7 +2825,7 @@ mod meta {
         registry: Option<&crate::registry::Registry>,
     ) -> PyResult<()> {
         let Some(registry) = registry else {
-            return crate::surface_pending_errors(schema, false, || {
+            return crate::read_instance(schema, false, || {
                 if let Some(result) = compiled_validate(schema) {
                     return match result? {
                         Ok(()) => Ok(()),
@@ -2933,9 +2839,9 @@ mod meta {
                         Err(crate::into_py_err(py, error, None, None)?)
                     }
                 }
-            });
+            })?;
         };
-        let schema = crate::ser::to_value(schema)?;
+        let schema = crate::to_value(schema)?;
         match jsonschema::meta::options()
             .with_registry(registry.inner.as_ref())
             .validate(&schema)

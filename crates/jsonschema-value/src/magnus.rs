@@ -14,6 +14,7 @@ use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
     collections::BTreeMap,
+    ffi::CStr,
     hash::{Hash, Hasher},
     marker::PhantomData,
     ops::ControlFlow,
@@ -32,11 +33,11 @@ use ::magnus::{
 };
 use ahash::{AHashMap, AHashSet, AHasher};
 use rb_sys::{
-    rb_ary_entry, rb_ary_new_capa, rb_ary_store, rb_big2str, rb_enc_str_coderange,
-    rb_fiber_current, rb_float_value, rb_gc_count, rb_gc_register_mark_object, rb_hash_foreach,
-    rb_hash_lookup2, rb_hash_size, rb_id2sym, rb_intern3, rb_obj_class, rb_obj_id,
-    rb_obj_is_kind_of, rb_sym2str, rb_utf8_encoding, rb_utf8_str_new, ruby_coderange_type,
-    ruby_value_type, special_consts, VALUE,
+    rb_ary_entry, rb_ary_new_capa, rb_ary_store, rb_ascii8bit_encoding, rb_big2str, rb_enc_get,
+    rb_enc_str_coderange, rb_fiber_current, rb_float_value, rb_gc_count,
+    rb_gc_register_mark_object, rb_hash_foreach, rb_hash_lookup2, rb_hash_size, rb_id2sym,
+    rb_intern3, rb_obj_class, rb_obj_id, rb_obj_is_kind_of, rb_sym2str, rb_usascii_encoding,
+    rb_utf8_encoding, rb_utf8_str_new, ruby_coderange_type, ruby_value_type, special_consts, VALUE,
 };
 use serde_json::{Map, Number, Value};
 
@@ -57,6 +58,19 @@ static PREPARED_KEYS: Mutex<Option<AHashMap<Box<str>, PreparedKey>>> = Mutex::ne
 pub struct PreparedKey {
     string: VALUE,
     symbol: VALUE,
+}
+
+impl Magnus {
+    /// The text of a `String`, or `None` when it is not UTF-8.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn utf8_text(string: ::magnus::RString) -> Option<String> {
+        let value = ::magnus::rb_sys::AsRawValue::as_raw(string);
+        // SAFETY: the string outlives the copy, and nothing between runs Ruby code
+        let bytes = unsafe { string.as_slice() };
+        let text = std::str::from_utf8(bytes).ok()?;
+        (is_ascii_only(value) || holds_utf8(value)).then(|| text.to_owned())
+    }
 }
 
 impl Json for Magnus {
@@ -253,7 +267,7 @@ fn class_name(value: VALUE) -> String {
     if name.is_null() {
         return String::new();
     }
-    unsafe { std::ffi::CStr::from_ptr(name) }
+    unsafe { CStr::from_ptr(name) }
         .to_string_lossy()
         .into_owned()
 }
@@ -361,13 +375,31 @@ fn str_ref<'a>(value: VALUE) -> Option<&'a str> {
     if is_ascii_only(value) {
         return Some(unsafe { std::str::from_utf8_unchecked(bytes) });
     }
-    let Ok(text) = std::str::from_utf8(bytes) else {
+    let text = std::str::from_utf8(bytes)
+        .ok()
+        .filter(|_| holds_utf8(value));
+    if text.is_none() {
         record(PendingError::Encoding(
             "String is not valid UTF-8".to_owned(),
         ));
-        return None;
-    };
-    Some(text)
+    }
+    text
+}
+
+// Whether non-ASCII bytes of a `String` stand for UTF-8 text. Bytes of a string without an encoding
+// of its own are read as they are.
+fn holds_utf8(value: VALUE) -> bool {
+    let encoding = unsafe { rb_enc_get(value) };
+    if encoding == unsafe { rb_utf8_encoding() }
+        || encoding == unsafe { rb_ascii8bit_encoding() }
+        || encoding == unsafe { rb_usascii_encoding() }
+    {
+        return true;
+    }
+    // Variants such as `UTF8-MAC` share the bytes
+    unsafe { CStr::from_ptr((*encoding).name) }
+        .to_bytes()
+        .starts_with(b"UTF8")
 }
 
 fn is_ascii_only(value: VALUE) -> bool {
@@ -388,6 +420,15 @@ fn text_of<'a>(value: VALUE) -> Option<&'a str> {
     }
 }
 
+// The text of a hash key. A key that has none is recorded.
+fn key_text<'a>(key: VALUE) -> Option<&'a str> {
+    let text = text_of(key);
+    if text.is_none() {
+        record_unusable_key(key);
+    }
+    text
+}
+
 // A non-finite float has no JSON form, matching what the eager conversion rejects.
 fn float_of(value: VALUE) -> Option<f64> {
     let float = unsafe { rb_float_value(value) };
@@ -406,7 +447,12 @@ fn parse_number(text: &str) -> Option<Number> {
 
 fn big_number(value: VALUE) -> Option<Number> {
     let text = unsafe { rb_big2str(value, 10) };
-    parse_number(str_ref(text)?)
+    let number = parse_number(str_ref(text)?);
+    if number.is_none() {
+        // Without `arbitrary-precision` a number past `f64` has no representation
+        record(PendingError::Argument("Number out of range".to_owned()));
+    }
+    number
 }
 
 static EXPONENT: LazyId = LazyId::new("exponent");
@@ -440,9 +486,15 @@ fn big_decimal_number(value: VALUE) -> Option<Number> {
     };
     let number = parse_number(&text);
     if number.is_none() {
-        record(PendingError::Argument(
-            "Cannot convert BigDecimal NaN or Infinity to JSON".to_owned(),
-        ));
+        let message = if text
+            .trim_start_matches('-')
+            .starts_with(|first: char| first.is_ascii_digit())
+        {
+            "Number out of range"
+        } else {
+            "Cannot convert BigDecimal NaN or Infinity to JSON"
+        };
+        record(PendingError::Argument(message.to_owned()));
     }
     number
 }
@@ -564,14 +616,14 @@ fn number_of(value: VALUE) -> Option<Number> {
     }
 }
 
-/// `None` past the depth limit, whose error outranks any result. A value that contains itself twice
-/// has 2^255 more nodes to visit there.
+/// `None` for containers past the depth limit, whose error outranks any result. A value that
+/// contains itself twice has 2^255 more nodes to visit there.
 fn to_json(value: VALUE, depth: u16) -> Option<Value> {
-    if depth >= RECURSION_LIMIT {
-        record_depth();
-        return None;
-    }
     let value = match value_kind(value) {
+        Kind::Array | Kind::Hash if depth >= RECURSION_LIMIT => {
+            record_depth();
+            return None;
+        }
         Kind::Null => Value::Null,
         Kind::True => Value::Bool(true),
         Kind::False => Value::Bool(false),
@@ -590,8 +642,7 @@ fn to_json(value: VALUE, depth: u16) -> Option<Value> {
         Kind::Hash => {
             let mut map = Map::new();
             for (key, element) in raw_members(value).iter() {
-                let Some(name) = text_of(key) else {
-                    record_unusable_key(key);
+                let Some(name) = key_text(key) else {
                     continue;
                 };
                 map.insert(name.to_owned(), to_json(element, depth + 1)?);
@@ -742,15 +793,19 @@ unsafe extern "C" fn collect(key: VALUE, value: VALUE, arg: VALUE) -> std::os::r
 // Keyed lookup first; a symbol and a string with the same text denote one property, so a miss
 // still has to compare text.
 fn member_named(hash: VALUE, key: VALUE) -> Option<VALUE> {
+    if !matches!(value_kind(key), Kind::Str | Kind::Symbol) {
+        record_unusable_key(key);
+        return None;
+    }
     let undef = special_consts::Qundef as VALUE;
     let found = unsafe { rb_hash_lookup2(hash, key, undef) };
     if !is_undef(found) {
         return Some(found);
     }
-    let name = text_of(key)?;
+    let name = key_text(key)?;
     raw_members(hash)
         .iter()
-        .find(|(other, _)| text_of(*other) == Some(name))
+        .find(|(other, _)| key_text(*other) == Some(name))
         .map(|(_, value)| value)
 }
 
@@ -1054,7 +1109,7 @@ fn equals_value(value: VALUE, expected: &Value) -> bool {
                 let members = raw_members(value);
                 members.len() == expected.len()
                     && members.iter().all(|(key, element)| {
-                        text_of(key).is_some_and(|name| {
+                        key_text(key).is_some_and(|name| {
                             expected
                                 .get(name)
                                 .is_some_and(|expected| equals_value(element, expected))
@@ -1070,15 +1125,17 @@ fn equal_nodes(left: VALUE, right: VALUE, depth: u16) -> bool {
     if left == right {
         return true;
     }
-    if depth >= RECURSION_LIMIT {
-        record_depth();
-        return false;
-    }
     match (value_kind(left), value_kind(right)) {
-        (Kind::Str | Kind::Symbol, _) => match (text_of(left), text_of(right)) {
-            (Some(left), Some(right)) => left == right,
-            _ => false,
-        },
+        (Kind::Array, Kind::Array) | (Kind::Hash, Kind::Hash) if depth >= RECURSION_LIMIT => {
+            record_depth();
+            false
+        }
+        (Kind::Str | Kind::Symbol, Kind::Str | Kind::Symbol) => {
+            match (text_of(left), text_of(right)) {
+                (Some(left), Some(right)) => left == right,
+                _ => false,
+            }
+        }
         (Kind::Array, Kind::Array) => {
             #[allow(clippy::items_after_statements)]
             let (left_len, right_len) =
@@ -1094,7 +1151,16 @@ fn equal_nodes(left: VALUE, right: VALUE, depth: u16) -> bool {
                 && left_members.iter().all(|(key, element)| {
                     member_named(right, key)
                         .is_some_and(|other| equal_nodes(element, other, depth + 1))
+                        && key_text(key).is_some()
                 })
+        }
+        (Kind::Unsupported, _) => {
+            record_unsupported(left);
+            false
+        }
+        (_, Kind::Unsupported) => {
+            record_unsupported(right);
+            false
         }
         _ => match (number_of(left), number_of(right)) {
             (Some(left), Some(right)) => cmp::equal_numbers(&left, &right),
@@ -1173,11 +1239,10 @@ pub struct RbName<'a> {
 
 impl<'a> RbName<'a> {
     fn new(key: VALUE) -> Self {
-        let Some(text) = text_of(key) else {
-            record_unusable_key(key);
-            return RbName { key, text: "" };
-        };
-        RbName { key, text }
+        RbName {
+            key,
+            text: key_text(key).unwrap_or_default(),
+        }
     }
 }
 
@@ -1337,11 +1402,11 @@ impl Hash for HashedElement {
 
 /// Breaks past the depth limit, as `to_json` does.
 fn hash_node<H: Hasher>(value: VALUE, state: &mut H, depth: u16) -> ControlFlow<()> {
-    if depth >= RECURSION_LIMIT {
-        record_depth();
-        return ControlFlow::Break(());
-    }
     match value_kind(value) {
+        Kind::Array | Kind::Hash if depth >= RECURSION_LIMIT => {
+            record_depth();
+            return ControlFlow::Break(());
+        }
         Kind::Null => state.write_u32(3_221_225_473),
         Kind::True => 1u8.hash(state),
         Kind::False => 2u8.hash(state),
@@ -1359,12 +1424,13 @@ fn hash_node<H: Hasher>(value: VALUE, state: &mut H, depth: u16) -> ControlFlow<
             let mut combined = 0u64;
             for (key, element) in raw_members(value).iter() {
                 let mut member = AHasher::default();
-                text_of(key).unwrap_or_default().hash(&mut member);
+                key_text(key).unwrap_or_default().hash(&mut member);
                 hash_node(element, &mut member, depth + 1)?;
                 combined ^= member.finish();
             }
             state.write_u64(combined);
         }
+        Kind::Unsupported => record_unsupported(value),
         _ => {
             let Some(number) = number_of(value) else {
                 return ControlFlow::Continue(());
@@ -1420,6 +1486,7 @@ mod tests {
         is_number_matches_as_number(&ruby);
         string_length_counts_code_points(&ruby);
         invalid_utf8_is_recorded(&ruby);
+        utf8_text_reads_only_utf8(&ruby);
         unsupported_type_is_recorded(&ruby);
         cyclic_hash_to_value_reports_depth(&ruby);
         cyclic_array_to_value_reports_depth(&ruby);
@@ -1428,10 +1495,13 @@ mod tests {
         large_arrays_dedupe_by_hash(&ruby);
         equal_nodes_compares_every_shape(&ruby);
         equals_value_compares_every_shape(&ruby);
+        comparisons_read_both_values(&ruby);
         wide_objects_use_the_owned_snapshot(&ruby);
         number_accessors_cover_every_kind(&ruby);
         #[cfg(feature = "arbitrary-precision")]
         integral_float_compares_as_its_value(&ruby);
+        #[cfg(not(feature = "arbitrary-precision"))]
+        number_past_f64_is_an_error(&ruby);
         error_path_helpers_walk_the_instance(&ruby);
         pending_errors_nest(&ruby);
         unsupported_values_are_recorded_where_read(&ruby);
@@ -1549,6 +1619,15 @@ mod tests {
         assert_eq!(pending(), None);
     }
 
+    #[cfg(not(feature = "arbitrary-precision"))]
+    fn number_past_f64_is_an_error(ruby: &Ruby) {
+        for code in ["10**400", "-10**400", "BigDecimal('1e400')"] {
+            // The recorded error decides the outcome, not the returned answer
+            let _ = RbNode::new(eval(ruby, code)).equals_value(&json!(0));
+            assert_eq!(pending().as_deref(), Some("Number out of range"), "{code}");
+        }
+    }
+
     fn equal_nodes_compares_every_shape(ruby: &Ruby) {
         for (code, unique) in [
             ("[1, 1.0]", false),
@@ -1563,6 +1642,7 @@ mod tests {
             ("[:a, nil]", true),
             ("[true, true]", false),
             ("[BigDecimal('1.5'), 1.5]", false),
+            #[cfg(feature = "arbitrary-precision")]
             ("[10**30, 10**30 + 1]", true),
         ] {
             let node = RbNode::new(eval(ruby, code));
@@ -1593,6 +1673,60 @@ mod tests {
             assert_eq!(node.equals_value(&expected), equal, "{code} vs {expected}");
         }
         assert_eq!(pending(), None);
+    }
+
+    fn comparisons_read_both_values(ruby: &Ruby) {
+        type Read = fn(RbNode<'_>) -> bool;
+        let unique: Read = |node| node.as_array().expect("array").is_unique();
+        let equals: Read = |node| node.equals_value(&json!("\u{e9}"));
+        let equals_member: Read = |node| node.equals_value(&json!({"\u{e9}": 2}));
+        let convert: Read = |node| node.to_value().is_array();
+        let unsupported = Err("Unsupported type: 'Object'");
+        let unusable_key = Err("Hash keys must be strings or symbols. Got 'Integer'");
+        let encoding = Err("String is not valid UTF-8");
+        let depth = Err("Exceeded maximum nesting depth (255)");
+        for (code, read, expected) in [
+            ("[1, Object.new]", unique, unsupported),
+            ("[Object.new, 1]", unique, unsupported),
+            ("['a', Object.new]", unique, unsupported),
+            ("[Object.new, Object.new]", unique, unsupported),
+            ("[*0...16, Object.new]", unique, unsupported),
+            ("[{ 1 => 2 }, { 1 => 2 }]", unique, unusable_key),
+            ("[{ 'a' => 2 }, { 1 => 2 }]", unique, unusable_key),
+            ("[*0...16, { 1 => 2 }]", unique, unusable_key),
+            (
+                "['a', \"\\u00C3\\u00A9\".encode('ISO-8859-1')]",
+                unique,
+                encoding,
+            ),
+            ("{ 1 => 2 }", equals_member, unusable_key),
+            // The bytes are also valid UTF-8
+            ("\"\\u00C3\\u00A9\".encode('ISO-8859-1')", equals, encoding),
+            (
+                "{ \"\\u00C3\\u00A9\".encode('ISO-8859-1') => 2 }",
+                equals_member,
+                encoding,
+            ),
+            (
+                "\"\\u00E9\".dup.force_encoding('UTF8-MAC')",
+                equals,
+                Ok(true),
+            ),
+            ("\"\\u00E9\".b", equals, Ok(true)),
+            ("nested(255)", convert, Ok(true)),
+            ("nested(256)", convert, depth),
+            ("[nested(255), nested(255)]", unique, Ok(false)),
+            ("[nested(256), nested(256)]", unique, depth),
+            ("[*0...16, nested(255)]", unique, Ok(true)),
+            ("[*0...16, nested(256)]", unique, depth),
+        ] {
+            let code = format!(
+                "def nested(levels) = levels.times.reduce(1) {{ |inner, _| [inner] }}; {code}"
+            );
+            let result = read(RbNode::new(eval(ruby, &code)));
+            let result = pending().map_or(Ok(result), Err);
+            assert_eq!(result, expected.map_err(str::to_owned), "{code}");
+        }
     }
 
     // Objects past the inline buffer snapshot into a Ruby array instead.
@@ -1808,9 +1942,9 @@ mod tests {
             Some("Exceeded maximum nesting depth (255)")
         );
 
-        // A value with no JSON form contributes nothing to the hash.
         let opaque = RbNode::new(eval(ruby, "(1..16).to_a + [Object.new]"));
         assert!(opaque.as_array().expect("array").is_unique());
+        assert_eq!(pending().as_deref(), Some("Unsupported type: 'Object'"));
 
         let single = RbNode::new(eval(ruby, "[1]"));
         assert!(single.as_array().expect("array").is_unique());
@@ -1960,6 +2094,17 @@ mod tests {
 
         assert!(node.as_string().is_none());
         assert_eq!(pending().as_deref(), Some("String is not valid UTF-8"));
+    }
+
+    fn utf8_text_reads_only_utf8(ruby: &Ruby) {
+        for (code, expected) in [
+            ("\"\\u00E9\"", Some("\u{e9}")),
+            ("\"\\u00C3\\u00A9\".encode('ISO-8859-1')", None),
+            ("\"\\xFF\"", None),
+        ] {
+            let string = ruby.eval(code).expect("a string");
+            assert_eq!(Magnus::utf8_text(string).as_deref(), expected, "{code}");
+        }
     }
 
     fn unsupported_type_is_recorded(ruby: &Ruby) {

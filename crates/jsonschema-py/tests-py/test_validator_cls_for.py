@@ -1,3 +1,4 @@
+import enum
 import json
 
 import pytest
@@ -14,6 +15,10 @@ from jsonschema_rs import (
     validator_cls_for,
     validator_for,
 )
+
+
+class MetaSchema(enum.Enum):
+    DRAFT7 = "http://json-schema.org/draft-07/schema#"
 
 
 @pytest.mark.parametrize(
@@ -44,12 +49,20 @@ from jsonschema_rs import (
         # Draft 2020-12
         ({"$schema": "https://json-schema.org/draft/2020-12/schema"}, Draft202012Validator),
         ({"$schema": "http://json-schema.org/draft/2020-12/schema"}, Draft202012Validator),
+        # An enum member stands for its value
+        ({"$schema": MetaSchema.DRAFT7}, Draft7Validator),
         # A `$schema` that is not a string names no meta-schema
         ({"$schema": 42}, Draft202012Validator),
     ],
 )
 def test_draft_detection(schema, expected_cls):
     assert validator_cls_for(schema) is expected_cls
+
+
+@pytest.mark.parametrize("read", [validator_cls_for, validator_for])
+def test_meta_schema_uri_that_cannot_be_read(read):
+    with pytest.raises(ValueError, match="^Failed to get UTF-8 representation"):
+        read({"$schema": "\ud800"})
 
 
 # `inner` builds on Draft 4, `outer` on `inner`, and `loop` on itself
@@ -129,9 +142,15 @@ def test_draft_detection_from_string(schema_str, expected_cls):
     assert validator_cls_for(schema_str) is expected_cls
 
 
-def test_invalid_string_raises():
-    with pytest.raises(ValueError, match="Invalid string"):
-        validator_cls_for("not valid json")
+@pytest.mark.parametrize("read", [validator_cls_for, jsonschema_rs.validator_for, jsonschema_rs.JsonTextValidator])
+@pytest.mark.parametrize(
+    ("schema", "reason"),
+    [("not valid json", "expected ident"), ('{"const": "\ud800"}', "UnicodeEncodeError")],
+    ids=["not json", "lone surrogate"],
+)
+def test_invalid_string_raises(schema, reason, read):
+    with pytest.raises(ValueError, match=f"^Invalid string: {reason}"):
+        read(schema)
 
 
 DRAFT_SCHEMAS = [

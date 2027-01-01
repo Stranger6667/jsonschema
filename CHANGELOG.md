@@ -93,6 +93,15 @@
 - Exponential validation time for nested arrays that `unevaluatedItems` rejects when its subschema has `unevaluatedItems` too.
 - Errors of nested `anyOf` and `oneOf` keeping a copy of the instance for every level.
 
+#### Instances held as Python and Ruby objects
+
+- `KeyboardInterrupt` and `SystemExit` raised by an `Enum` member's `value` or by a key comparison replaced by another error or ignored in `Pyo3` validators.
+- Items and properties skipped without an error in `Pyo3` validators when a custom keyword or format changes the size of the `list` or `dict` being read.
+- Values of unsupported types ignored by `const`, `enum` and `uniqueItems` in `Magnus` validators.
+- Strings in other encodings than UTF-8 read as UTF-8 in `Magnus` validators.
+- Error for arrays and hashes nested exactly to the depth limit in `Magnus` validators.
+- Numbers past `f64` range read as `0` in `Pyo3` and `Magnus` validators without the `arbitrary-precision` feature.
+
 #### References
 
 - `$ref` failing to resolve a JSON Pointer whose leading `/` is percent-encoded as `%2F`.

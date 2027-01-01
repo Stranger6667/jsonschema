@@ -5,8 +5,8 @@ use jsonschema::OpenApi;
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyTuple};
 
 use crate::{
-    get_draft, referencing_error_pyerr, retriever::into_retriever, to_value, value_to_python,
-    Draft, Retriever, DRAFT201909, DRAFT202012, DRAFT4, DRAFT6, DRAFT7,
+    callback::catch_raised, get_draft, referencing_error_pyerr, retriever::into_retriever,
+    to_value, value_to_python, Draft, DRAFT201909, DRAFT202012, DRAFT4, DRAFT6, DRAFT7,
 };
 
 /// A registry of JSON Schema resources, each identified by their canonical URIs.
@@ -63,8 +63,7 @@ impl Registry {
 
         let mut retriever_value = None;
         if let Some(retriever) = retriever {
-            let func = into_retriever(retriever)?;
-            builder = builder.retriever(Retriever { func });
+            builder = builder.retriever(into_retriever(retriever)?);
             retriever_value = Some(retriever.clone().unbind());
         }
 
@@ -87,8 +86,7 @@ impl Registry {
             }
         }
 
-        let registry = builder
-            .prepare()
+        let registry = catch_raised(|| builder.prepare())?
             .map_err(|e| PyValueError::new_err(format!("{e}")))?;
 
         Ok(Registry {

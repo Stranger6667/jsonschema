@@ -37,8 +37,16 @@ class Color(enum.Enum):
     GREEN = 1
 
 
+class ListSubclass(list):
+    pass
+
+
 class StrColor(str, enum.Enum):
     BLUE = "blue"
+
+
+class AliasedColor(enum.Enum):
+    BLUE = StrColor.BLUE
 
 
 class RenamedColor(str, enum.Enum):
@@ -100,6 +108,10 @@ def large_integer_overflow_error_count():
         (Decimal("Infinity"), "null"),
         (Decimal("-Infinity"), "null"),
         (Decimal(2**128), str(2**128)),
+        (Decimal("1E+5000"), "1" + "0" * 5000),
+        (ListSubclass([1, 2]), "[1,2]"),
+        ({"navy": 1, RenamedColor.BLUE: 2, "z": 3}, '{"navy":2,"z":3}'),
+        (AliasedColor.BLUE, '"blue"'),
     ],
 )
 def test_to_string(value, expected):
@@ -247,6 +259,23 @@ def test_enum_value_lookup_error():
 
     with pytest.raises(ValueError, match="boom"):
         to_string(BrokenEnum.A)
+
+
+@pytest.mark.parametrize("wrap", [lambda member: member, lambda member: [member]], ids=["root", "nested"])
+@pytest.mark.parametrize("value", [None, True, 1, 1.5, Decimal("1.5"), "a", [1], {"a": 1}], ids=repr)
+def test_enum_value_is_read_once(value, wrap):
+    reads = []
+
+    class Counting(enum.Enum):
+        A = enum.auto()
+
+        @property
+        def value(self):
+            reads.append(self)
+            return value
+
+    assert to_string(wrap(Counting.A)) == to_string(wrap(value))
+    assert reads == [Counting.A]
 
 
 # Objects allocated into the memory a callback frees, kept alive so a read through a dangling

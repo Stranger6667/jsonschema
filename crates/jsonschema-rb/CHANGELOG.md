@@ -72,6 +72,13 @@
 - Exponential validation time for nested schemas that each check the same value with `unevaluatedProperties` or `unevaluatedItems`.
 - Exponential validation time for schemas where many `$ref`s lead to the same definition.
 
+#### Ruby values
+
+- Values of unsupported types and hash keys that are not strings or symbols ignored by `const`, `enum` and `uniqueItems`.
+- Strings in other encodings than UTF-8 read as UTF-8.
+- `ArgumentError` for arrays and hashes nested exactly to the depth limit.
+- `JSONSchema.validator_cls_for` ignoring `$schema` given as a `Symbol`.
+
 #### References
 
 - `dereference` output failing to build when a keyword that a circular `$ref` overrides in Draft 4, 6 or 7 refers to a schema that is only in another such keyword.

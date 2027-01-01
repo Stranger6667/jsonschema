@@ -4,10 +4,9 @@ use pyo3::{
     prelude::*,
 };
 
-use crate::{
-    ser::{dict_len, pylist_get_item, pylist_len, pytuple_get_item, pytuple_len, RECURSION_LIMIT},
-    types,
-};
+use jsonschema::json::Pyo3;
+
+use crate::types;
 
 /// Deep-clone a JSON-compatible Python object.
 ///
@@ -50,7 +49,7 @@ pub(crate) unsafe fn clone_impl(
     }
 
     // Recursion guard — checked only when we are about to enter a container.
-    if depth == RECURSION_LIMIT {
+    if depth == Pyo3::RECURSION_LIMIT {
         return Err(exceptions::PyValueError::new_err("Recursion limit reached"));
     }
 
@@ -91,7 +90,7 @@ unsafe fn clone_dict(object: *mut ffi::PyObject, depth: u8) -> PyResult<*mut ffi
 
     // The copy owns its keys and values, so reading it is safe while another thread changes
     // `object`; replacing values below keeps its keys fixed, as `PyDict_Next` requires.
-    let size = dict_len(output);
+    let size = ffi::PyDict_Size(output);
     if size == 0 {
         return Ok(output);
     }
@@ -153,14 +152,14 @@ unsafe fn clone_dict(object: *mut ffi::PyObject, depth: u8) -> PyResult<*mut ffi
 ///
 /// `PyList_SetItem` *steals* the reference — no DECREF needed after the call.
 unsafe fn clone_list(object: *mut ffi::PyObject, depth: u8) -> PyResult<*mut ffi::PyObject> {
-    let output = ffi::PyList_GetSlice(object, 0, pylist_len(object) as ffi::Py_ssize_t);
+    let output = ffi::PyList_GetSlice(object, 0, ffi::PyList_Size(object));
     if output.is_null() {
         return Err(exceptions::PyValueError::new_err("Failed to copy list"));
     }
 
     // The copy owns its items, so reading it is safe while another thread changes `object`.
-    for i in 0..pylist_len(output) {
-        let item = pylist_get_item(output, i as ffi::Py_ssize_t);
+    for i in 0..ffi::PyList_Size(output) {
+        let item = ffi::PyList_GetItem(output, i);
         if item.is_null() {
             ffi::Py_DECREF(output);
             return Err(exceptions::PyValueError::new_err("Failed to get list item"));
@@ -189,7 +188,7 @@ unsafe fn clone_list(object: *mut ffi::PyObject, depth: u8) -> PyResult<*mut ffi
         match clone_impl(item, depth) {
             Ok(cloned) => {
                 // SetItem steals the reference even on failure — do NOT Py_DECREF(cloned).
-                let rc = ffi::PyList_SetItem(output, i as ffi::Py_ssize_t, cloned);
+                let rc = ffi::PyList_SetItem(output, i, cloned);
                 if rc < 0 {
                     ffi::Py_DECREF(output);
                     return Err(exceptions::PyValueError::new_err("Failed to set list item"));
@@ -209,12 +208,12 @@ unsafe fn clone_list(object: *mut ffi::PyObject, depth: u8) -> PyResult<*mut ffi
 ///
 /// `PyTuple_SetItem` *steals* the reference, so no DECREF is needed after the call.
 unsafe fn clone_tuple(object: *mut ffi::PyObject, depth: u8) -> PyResult<*mut ffi::PyObject> {
-    let size = pytuple_len(object) as ffi::Py_ssize_t;
+    let size = ffi::PyTuple_Size(object);
     // Null until the first item that differs from the original.
     let mut output: *mut ffi::PyObject = std::ptr::null_mut();
 
     for i in 0..size {
-        let item = pytuple_get_item(object, i);
+        let item = ffi::PyTuple_GetItem(object, i);
         let cloned = match clone_impl(item, depth) {
             Ok(cloned) => cloned,
             Err(e) => {
@@ -234,7 +233,7 @@ unsafe fn clone_tuple(object: *mut ffi::PyObject, depth: u8) -> PyResult<*mut ff
                 return Err(exceptions::PyValueError::new_err("Failed to copy tuple"));
             }
             for shared_index in 0..i {
-                let shared = pytuple_get_item(object, shared_index);
+                let shared = ffi::PyTuple_GetItem(object, shared_index);
                 ffi::Py_INCREF(shared);
                 ffi::PyTuple_SetItem(output, shared_index, shared);
             }

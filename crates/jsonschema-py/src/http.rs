@@ -1,6 +1,7 @@
 use std::{
     fmt::Write,
     hash::{Hash, Hasher},
+    time::Duration,
 };
 
 use pyo3::{exceptions::PyValueError, prelude::*};
@@ -10,6 +11,9 @@ fn validate_timeout(value: Option<f64>, name: &str) -> PyResult<Option<f64>> {
         Some(v) if v < 0.0 || v.is_nan() || v.is_infinite() => Err(PyValueError::new_err(format!(
             "{name} must be a non-negative finite number"
         ))),
+        Some(v) if Duration::try_from_secs_f64(v).is_err() => {
+            Err(PyValueError::new_err(format!("{name} is too large")))
+        }
         _ => Ok(value),
     }
 }
