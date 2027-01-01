@@ -1148,10 +1148,12 @@ impl CanonicalSchema {
         }
         // Operands that share no value, and one that contains the other, have a difference the form
         // gives directly.
-        // Under a probe, so an approximated intersection falls through to the negation below.
-        let (intersection, inexact) =
-            ctx.probe(|| algebra::intersect(taken.clone(), removed.clone(), ctx));
-        if !inexact && matches!(intersection.kind(), SchemaKind::False) {
+        // Under a probe, so an approximated intersection falls through to the negation below, and so
+        // does one that rejects a value over a keyword no checker covers.
+        let ((intersection, inexact), unchecked) = ctx.probe_unchecked(|| {
+            ctx.probe(|| algebra::intersect(taken.clone(), removed.clone(), ctx))
+        });
+        if !inexact && !unchecked && matches!(intersection.kind(), SchemaKind::False) {
             return Some(taken.clone());
         }
         // `removed` accepts everything `taken` accepts, so the difference is empty. The containment
@@ -1171,20 +1173,25 @@ impl CanonicalSchema {
         // On the operation's own context, so the negation reads the same targets; the probe keeps
         // what it approximated deciding only itself. Sharing a document keeps `#` naming the root
         // both operands were read against.
-        let (negation, inexact) = ctx.probe(|| negate::negate_in_place(removed, definitions, ctx));
+        let ((negation, inexact), unchecked) = ctx
+            .probe_unchecked(|| ctx.probe(|| negate::negate_in_place(removed, definitions, ctx)));
         let negation = negation?;
         // Across documents, a negation naming `#` would name the wrong root on the side that did
         // not provide it.
         if !same_document && reads_document_root(&negation, definitions) {
             return None;
         }
-        // A negation built around an intersection the form could only approximate, or around
-        // whatever a walk that ran out of intersections had reached, is no negation to subtract
-        // with.
-        if inexact || ctx.outgrew_distribution() {
+        // A negation built around an intersection the form could only approximate, around a string
+        // only a checker decides, or around whatever a walk that ran out of intersections had
+        // reached, is no negation to subtract with.
+        if inexact || unchecked || ctx.outgrew_distribution() {
             return None;
         }
-        Some(algebra::intersect(taken.clone(), negation, ctx))
+        // `taken` may list a value that only a checker tells apart from what is removed.
+        // e.g.  anyOf [{"format": "x-custom"}, {"const": "a"}] \ {"format": "x-custom"}
+        let (difference, unchecked) =
+            ctx.probe_unchecked(|| algebra::intersect(taken.clone(), negation, ctx));
+        (!unchecked).then_some(difference)
     }
 
     /// The frame every set operation shares: combinable operands, one context, and the document the

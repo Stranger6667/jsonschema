@@ -103,6 +103,7 @@
 - Stack overflow in `JSONSchema.canonicalize` for `unevaluatedProperties` or `unevaluatedItems` beside a long chain of `$ref`s.
 - `JSONSchema.canonicalize` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
 - Two branches per property instead of one in `JSONSchema.canonicalize` output for a `not` over an object with 60 or more required `$ref` properties.
+- Definite `CanonicalSchema#covers` and `subtract` results that depend on a `format` without a checker.
 - `JSONSchema::Canonical.find_always_valid` listing `additionalItems` in Draft 2020-12, which ignores it.
 - `JSONSchema.canonicalize` leaving a whole document unsimplified when merging a recursive definition takes it off its reference cycle.
 - Wrong `CanonicalSchema#covers` and `JSONSchema.canonicalize` results for some `oneOf`s of overlapping objects and Draft 4 `integer`s.

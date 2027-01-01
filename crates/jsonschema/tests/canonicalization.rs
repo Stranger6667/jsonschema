@@ -11275,15 +11275,36 @@ fn an_unchecked_format_decides_neither_coverage_nor_difference() {
         {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}, "c": {"type": "string"}, "d": {"type": "string"}, "e": {"type": "string"}}},
         {"type": "object", "properties": {"f": {"type": "string"}, "g": {"type": "string"}, "h": {"type": "string"}, "i": {"type": "string"}, "j": {"type": "string"}}}
     ]}),
-    &json!("a");
+    &json!({"const": "a"});
     "in a branch of a oneOf"
 )]
 #[test_case(
     &json!({"propertyNames": {"not": {"format": "x-custom"}}}),
-    &json!({"a": 1});
+    &json!({"const": {"a": 1}});
     "excluded from property names"
 )]
-fn covers_leaves_a_format_without_a_checker_undecided(schema: &Value, value: &Value) {
+#[test_case(&json!({"not": {"format": "x-custom"}}), &json!({"const": "a"}); "excluded from a constant")]
+#[test_case(
+    &json!({"properties": {"a": {"not": {"format": "x-custom"}}}}),
+    &json!({"const": {"a": "x"}});
+    "excluded from a property"
+)]
+#[test_case(
+    &json!({"not": {"const": "a"}}),
+    &json!({"not": {"format": "x-custom"}});
+    "excluded beside an excluded string"
+)]
+#[test_case(
+    &json!({"format": "x-custom"}),
+    &json!({"anyOf": [{"type": "string", "format": "x-custom"}, {"const": "a"}]});
+    "required beside a constant"
+)]
+#[test_case(
+    &json!({"anyOf": [{"not": {"enum": ["a"]}}, {"format": "x-custom"}]}),
+    &json!({"type": "string", "not": {"format": "x-custom"}});
+    "required beside an excluded string"
+)]
+fn covers_leaves_a_format_without_a_checker_undecided(outer: &Value, inner: &Value) {
     let canonical = |schema: &Value| {
         options()
             .should_validate_formats(true)
@@ -11291,10 +11312,35 @@ fn covers_leaves_a_format_without_a_checker_undecided(schema: &Value, value: &Va
             .expect("canonicalizes")
     };
     assert!(matches!(
-        canonical(schema)
-            .covers(&canonical(&json!({"const": value})))
+        canonical(outer)
+            .covers(&canonical(inner))
             .expect("compares"),
         Containment::Unknown(_)
+    ));
+}
+
+#[test_case(&json!({"const": "a"}), &json!({"format": "x-custom"}); "required")]
+#[test_case(&json!({"const": "a"}), &json!({"not": {"format": "x-custom"}}); "excluded")]
+#[test_case(
+    &json!({"anyOf": [{"type": "string", "format": "x-custom"}, {"const": "a"}]}),
+    &json!({"format": "x-custom"});
+    "required on both sides"
+)]
+#[test_case(
+    &json!({"type": "string", "not": {"format": "x-custom"}}),
+    &json!({"anyOf": [{"not": {"enum": ["a"]}}, {"format": "x-custom"}]});
+    "required beside an excluded string"
+)]
+fn subtract_declines_over_a_format_without_a_checker(taken: &Value, removed: &Value) {
+    let canonical = |schema: &Value| {
+        options()
+            .should_validate_formats(true)
+            .canonicalize(schema)
+            .expect("canonicalizes")
+    };
+    assert!(matches!(
+        canonical(taken).subtract(&canonical(removed)),
+        Err(CanonicalizationError::UnsupportedResult)
     ));
 }
 

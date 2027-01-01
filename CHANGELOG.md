@@ -126,6 +126,7 @@
 - Two branches per property instead of one in `canonicalize` output for a `not` over an object with 60 or more required `$ref` properties.
 - `CanonicalSchema::satisfiability` answering `Unknown` instead of `No` for a `$ref` to a recursive definition beside a `type` that the definition does not accept.
 - `canonicalize` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
+- Definite `CanonicalSchema::covers` and `subtract` results that depend on a `format` without a checker.
 - `PreparedDocument::always_valid` listing `additionalItems` in Draft 2020-12, which ignores it.
 - `canonicalize` leaving a whole document unsimplified when merging a recursive definition takes it off its reference cycle.
 - `canonicalize` leaving a whole document unsimplified when a recursive definition accepts every value or none through a `$ref` beside it in `allOf`.
