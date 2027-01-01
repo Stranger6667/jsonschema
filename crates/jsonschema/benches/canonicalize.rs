@@ -365,7 +365,7 @@ mod bench {
         };
 
         let many_extended_definitions = chain_of_extended_definitions(1600, false);
-        let many_nested_all_of = chain_of_nested_all_of(1600);
+        let many_nested_all_of = chain_of_nested_all_of(3200);
         let extended_closed_definitions = chain_of_extended_definitions(200, true);
 
         let wide_15_40 = wide(15, 40);
