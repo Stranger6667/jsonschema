@@ -364,6 +364,45 @@ mod bench {
         bench_is_valid(c, &name, &schema, &json!([1]));
     }
 
+    // Chains where each definition applies the next one.
+    pub(crate) fn run_definition_chain_benchmarks(c: &mut Criterion) {
+        let schema = definitions(CHAIN_LENGTH, json!({"type": "object"}), |_, next| {
+            next.clone()
+        });
+        let name = format!("Chain of {CHAIN_LENGTH} definitions");
+        bench_build(c, &name, &schema);
+
+        let schema = definitions(
+            CHAIN_LENGTH,
+            json!({"type": "object"}),
+            |_, next| json!({"allOf": [next], "unevaluatedProperties": false}),
+        );
+        let name = format!("Chain of {CHAIN_LENGTH} definitions with unevaluatedProperties");
+        bench_build(c, &name, &schema);
+
+        // The two definitions of each level refer to each other and to those of the next level.
+        let reference =
+            |side: &str, level: usize| json!({"$ref": format!("#/$defs/{side}{level}")});
+        let mut cycles = json!({});
+        for level in 0..CYCLE_LEVELS {
+            let next = level + 1;
+            cycles[format!("Left{level}")] = json!({
+                "allOf": [reference("Right", level), reference("Right", next)],
+                "additionalProperties": reference("Left", next)
+            });
+            cycles[format!("Right{level}")] =
+                json!({"allOf": [reference("Left", level), reference("Left", next)]});
+        }
+        for side in ["Left", "Right"] {
+            cycles[format!("{side}{CYCLE_LEVELS}")] = json!(true);
+        }
+        let schema = json!({"$defs": cycles, "$ref": "#/$defs/Left0"});
+        let instance =
+            (0..CYCLE_LEVELS).fold(json!("a"), |inner, _| json!({"id": 1, "child": inner}));
+        let name = format!("Ref cycles that lead to the next one/{CYCLE_LEVELS} levels");
+        bench_is_valid(c, &name, &schema, &instance);
+    }
+
     // Definitions that apply the next one more than once.
     pub(crate) fn run_repeated_definition_benchmarks(c: &mut Criterion) {
         let schema = definitions(
@@ -443,6 +482,8 @@ mod bench {
     const CYCLE_DEPTH: usize = 64;
     const SELF_REFERENCE_DEPTH: usize = 4;
     const DEFINITION_DEPTH: usize = 12;
+    const CHAIN_LENGTH: usize = 3200;
+    const CYCLE_LEVELS: usize = 32;
     const DOCUMENT_DEPTH: usize = 6;
 
     const OBJECT_BRANCHES: usize = 128;
@@ -462,6 +503,7 @@ mod bench {
         run_small_instance_benchmarks,
         run_repeated_keyword_benchmarks,
         run_nested_unevaluated_benchmarks,
+        run_definition_chain_benchmarks,
         run_repeated_definition_benchmarks
     );
 }
