@@ -29,6 +29,7 @@
 #### Canonicalization
 
 - `canonicalize()` up to 8x faster for `anyOf` with many separate ranges of numbers, string lengths or array lengths.
+- `CanonicalSchema.intersect()` and `CanonicalSchema.subtract()` up to 800x faster for an object with many properties and a `not` over many required keys.
 - `canonicalize()` up to 5% faster for schemas with many recursive `$ref`s.
 - `CanonicalSchema.subtract()` up to 14% faster for schemas with recursive `$ref`s.
 
@@ -91,6 +92,7 @@
 - `canonicalize()` and `CanonicalSchema.intersect()` output changing when canonicalized again, for unions of objects whose properties are `$ref`s.
 - Stack overflow in `CanonicalSchema.intersect()`, `union()`, `subtract()` and `negate()` for some recursive schemas.
 - `CanonicalSchema.satisfiability()` answering `EXAMPLE_NOT_FOUND` instead of `NO` for a `$ref` to a recursive definition beside a `type` that the definition does not accept.
+- Two branches per property instead of one in `canonicalize()` output for a `not` over an object with 60 or more required `$ref` properties.
 - `canonicalize()` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
 - `canonical.find_always_valid` listing `additionalItems` in Draft 2020-12, which ignores it.
 - `canonicalize()` leaving a whole document unsimplified when merging a recursive definition takes it off its reference cycle.

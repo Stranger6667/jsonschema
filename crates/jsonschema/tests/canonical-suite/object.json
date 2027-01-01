@@ -1228,5 +1228,100 @@
       {"data": {"b": "x"}, "valid": false},
       {"data": 1, "valid": false}
     ]
+  },
+  {
+    "description": "a branch excluding a key and limiting the key names is dropped when a sibling covers it",
+    "schema": {"anyOf": [{"type": "object", "properties": {"b": {"type": "string"}}}, {"type": "object", "propertyNames": {"enum": ["a", "b"]}, "properties": {"a": false}}, {"type": "object", "properties": {"c": {"type": "null"}}}]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"properties": {"b": {"type": "string"}}, "type": "object"}, {"properties": {"c": {"type": "null"}}, "type": "object"}]},
+    "tests": [
+      {"data": {"b": "x"}, "valid": true},
+      {"data": {"b": 1, "c": 1}, "valid": false},
+      {"data": {"b": 1}, "valid": true},
+      {"data": 1, "valid": false}
+    ]
+  },
+  {
+    "description": "a branch excluding a key its pattern already excludes covers its siblings",
+    "schema": {"anyOf": [{"type": "object", "patternProperties": {"^x-": false}, "properties": {"a": false}}, {"type": "object", "patternProperties": {"^x-": false}, "properties": {"b": false}}, {"type": "object", "patternProperties": {"^x-": false}, "properties": {"x-c": false}}]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "patternProperties": {"^x-": false}, "properties": {"x-c": false}, "type": "object"},
+    "tests": [
+      {"data": {"a": 1, "b": 1}, "valid": true},
+      {"data": {"x-c": 1}, "valid": false},
+      {"data": 1, "valid": false}
+    ]
+  },
+  {
+    "description": "branches excluding a key each join when maxProperties leaves no room to break all of them",
+    "schema": {"anyOf": [{"type": "object", "maxProperties": 1, "properties": {"a": false}}, {"type": "object", "maxProperties": 1, "properties": {"b": false}}, {"type": "object", "maxProperties": 1, "required": ["c"]}]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "maxProperties": 1, "type": "object"},
+    "tests": [
+      {"data": {"a": 1}, "valid": true},
+      {"data": {"b": 1}, "valid": true},
+      {"data": {}, "valid": true},
+      {"data": {"a": 1, "b": 1}, "valid": false},
+      {"data": 1, "valid": false}
+    ]
+  },
+  {
+    "description": "branches excluding a key each join when minProperties needs a key that propertyNames has no room for",
+    "schema": {"anyOf": [{"type": "object", "propertyNames": {"enum": ["a", "b", "c", "d", "e"]}, "minProperties": 4, "properties": {"e": false}}, {"type": "object", "propertyNames": {"enum": ["a", "b", "c", "d", "e"]}, "minProperties": 4, "required": ["c"]}, {"type": "object", "propertyNames": {"enum": ["a", "b", "c", "d", "e"]}, "minProperties": 4, "properties": {"a": false}}]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "minProperties": 4, "propertyNames": {"enum": ["a", "b", "c", "d", "e"]}, "required": ["c"], "type": "object"},
+    "tests": [
+      {"data": {"a": 1, "b": 1, "c": 1, "d": 1}, "valid": true},
+      {"data": {"a": 1, "b": 1, "d": 1, "e": 1}, "valid": false},
+      {"data": 1, "valid": false}
+    ]
+  },
+  {
+    "description": "a sibling excluding a key frees the branches that require it",
+    "schema": {"anyOf": [{"type": "object", "required": ["a", "b"]}, {"type": "object", "properties": {"a": false}}, {"type": "object", "required": ["a", "c"]}]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"properties": {"a": false}, "type": "object"}, {"required": ["b"], "type": "object"}, {"required": ["c"], "type": "object"}]},
+    "tests": [
+      {"data": {"b": 1}, "valid": true},
+      {"data": {"c": 1}, "valid": true},
+      {"data": {"a": 1}, "valid": false},
+      {"data": 1, "valid": false}
+    ]
+  },
+  {
+    "description": "a branch excluding a key and setting minProperties loses the limit its siblings cover",
+    "schema": {"anyOf": [{"type": "object", "properties": {"a": false}, "minProperties": 2}, {"type": "object", "properties": {"b": false}}, {"type": "object", "properties": {"c": false}}]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"properties": {"a": false}, "type": "object"}, {"properties": {"b": false}, "type": "object"}, {"properties": {"c": false}, "type": "object"}]},
+    "tests": [
+      {"data": {"b": 1, "c": 1}, "valid": true},
+      {"data": {"a": 1, "b": 1, "c": 1}, "valid": false},
+      {"data": 1, "valid": false}
+    ]
+  },
+  {
+    "description": "a branch requiring a key and excluding a pattern is dropped when a sibling covers it",
+    "schema": {"anyOf": [{"type": "object", "required": ["a", "b"]}, {"type": "object", "required": ["a"], "properties": {"c": false}}, {"type": "object", "required": ["a", "d"], "patternProperties": {"c": false}}]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"properties": {"c": false}, "required": ["a"], "type": "object"}, {"required": ["a", "b"], "type": "object"}]},
+    "tests": [
+      {"data": {"a": 1, "d": 1}, "valid": true},
+      {"data": {"a": 1, "b": 1, "c": 1}, "valid": true},
+      {"data": {"a": 1, "c": 1, "d": 1}, "valid": false},
+      {"data": 1, "valid": false}
+    ]
+  },
+  {
+    "description": "a branch leaving a key to its pattern covers the siblings that name the key",
+    "schema": {"anyOf": [{"type": "object", "patternProperties": {"^a": {"$ref": "#/$defs/text"}}}, {"type": "object", "patternProperties": {"^a": {"$ref": "#/$defs/text"}}, "properties": {"a": {"$ref": "#/$defs/text"}, "b": false}}, {"type": "object", "patternProperties": {"^a": {"$ref": "#/$defs/text"}}, "properties": {"a": {"$ref": "#/$defs/text"}, "c": false}}], "$defs": {"text": {"type": "string"}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$defs": {"text": {"type": "string"}}, "patternProperties": {"^a": {"$ref": "#/$defs/text"}}, "type": "object"},
+    "tests": [
+      {"data": {"a": "x", "b": 1, "c": 1}, "valid": true},
+      {"data": {"a": 1}, "valid": false},
+      {"data": 1, "valid": false}
+    ]
+  },
+  {
+    "description": "a branch accepting more values at a key covers the siblings that exclude another",
+    "schema": {"anyOf": [{"type": "object", "properties": {"a": {"type": ["string", "null"]}, "b": {"type": "string"}, "c": {"type": "string"}}}, {"type": "object", "properties": {"a": {"type": "string"}, "b": false, "c": {"type": "string"}}}, {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}, "c": false}}]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "properties": {"a": {"type": ["null", "string"]}, "b": {"type": "string"}, "c": {"type": "string"}}, "type": "object"},
+    "tests": [
+      {"data": {"a": null, "b": "x", "c": "x"}, "valid": true},
+      {"data": {"a": 1}, "valid": false},
+      {"data": 1, "valid": false}
+    ]
   }
 ]

@@ -29,6 +29,7 @@
 
 - `CanonicalSchema::covers` up to 190x faster for schemas with a long `enum`.
 - `canonicalize` up to 8x faster for `anyOf` with many separate ranges of numbers, string lengths or array lengths.
+- `CanonicalSchema::intersect` and `CanonicalSchema::subtract` up to 800x faster for an object with many properties and a `not` over many required keys.
 - `canonicalize` up to 5% faster and `PreparedDocument::canonicalize_at` up to 20% faster for documents with many recursive `$ref`s.
 - `PreparedDocument::canonicalize_at` up to 20% faster when reading many subschemas of one document with many `$ref`s.
 - `PreparedDocument::canonicalize_at` up to 11% faster and `CanonicalSchema::subtract` up to 14% faster for schemas with recursive `$ref`s.
@@ -106,6 +107,7 @@
 - Panic in `CanonicalSchema::covers` for some schemas with nested `not` and `$ref`s.
 - Stack overflow in `CanonicalSchema::intersect`, `union`, `subtract` and `negate` for some recursive schemas.
 - `canonicalize` and `CanonicalSchema::intersect` output changing when canonicalized again, for unions of objects whose properties are `$ref`s.
+- Two branches per property instead of one in `canonicalize` output for a `not` over an object with 60 or more required `$ref` properties.
 - `CanonicalSchema::satisfiability` answering `Unknown` instead of `No` for a `$ref` to a recursive definition beside a `type` that the definition does not accept.
 - `canonicalize` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
 - `PreparedDocument::always_valid` listing `additionalItems` in Draft 2020-12, which ignores it.

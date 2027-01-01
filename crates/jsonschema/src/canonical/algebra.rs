@@ -1,6 +1,7 @@
 //! Set algebra over canonical IR nodes.
 use std::{
     cell::{Cell, OnceCell},
+    cmp::Ordering,
     collections::BTreeSet,
     ops::ControlFlow,
     slice,
@@ -1394,30 +1395,6 @@ const OBJECT_BRANCH_BUDGET: u64 = 150_000;
 /// A branch that is a pointer stays one: resolving it would give the union one form here and
 /// another inside a document.
 pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Schema {
-    union_with(branches, ObjectPasses::All, ctx)
-}
-
-/// [`union`] of branches whose object leaves, once those differing in one key are merged, no
-/// later pass can shrink. The caller vouches for it, so the passes after the merge are skipped.
-pub(crate) fn union_of_irreducible_objects(
-    branches: Vec<Schema>,
-    ctx: &CanonicalizationContext,
-) -> Schema {
-    union_with(branches, ObjectPasses::MergeOnly, ctx)
-}
-
-/// Which object passes a union runs.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ObjectPasses {
-    All,
-    MergeOnly,
-}
-
-fn union_with(
-    branches: Vec<Schema>,
-    passes: ObjectPasses,
-    ctx: &CanonicalizationContext,
-) -> Schema {
     // Each branch lands in one bucket: the type set, loose values, per-type `TypedGroup` values,
     // one leaf list per type, or the symbolic branches.
     let mut members: Vec<CanonicalJson> = Vec::new();
@@ -1627,8 +1604,10 @@ fn union_with(
         let (((), inexact), outgrew) = ctx.capped(OBJECT_BRANCH_BUDGET, || {
             ctx.probe(|| {
                 while objects.len() <= OBJECT_BRANCH_LIMIT {
-                    merge_sole_differing_keys(&mut objects, ctx);
-                    if passes == ObjectPasses::MergeOnly {
+                    if each_leaf_narrows_its_own_key(&objects, ctx)
+                        || (merge_sole_differing_keys(&mut objects, ctx)
+                            && each_leaf_narrows_its_own_key(&objects, ctx))
+                    {
                         break;
                     }
                     if drop_object_branch_covered_by_siblings(&mut objects, &mut packed, ctx) {
@@ -2298,7 +2277,7 @@ fn rerun(
 /// satisfying either side's entry satisfies the union of the entries, a missing entry accepting
 /// anything. Pairs are tried in order, the earliest mergeable pair first, and a merge changes only
 /// the merged leaf, so after one only the pairs holding it need another try: the earlier leaves
-/// against it, then the scan resumes from it.
+/// against it, then the scan resumes from it. Returns whether any pair merged.
 /// ```text
 /// e.g.  anyOf [
 ///         {"type": "object", "properties": {"a": {"type": "null"}}},
@@ -2309,7 +2288,8 @@ fn rerun(
 ///         {"type": "object", "required": ["a"]}
 ///       ]  =>  {"type": "object"}
 /// ```
-fn merge_sole_differing_keys(leaves: &mut Vec<ObjectLeaf>, ctx: &CanonicalizationContext) {
+fn merge_sole_differing_keys(leaves: &mut Vec<ObjectLeaf>, ctx: &CanonicalizationContext) -> bool {
+    let entered = leaves.len();
     let try_merge = |leaves: &mut Vec<ObjectLeaf>, first: usize, second: usize| -> bool {
         if leaves[first].additional.is_some() || leaves[second].additional.is_some() {
             return false;
@@ -2345,6 +2325,7 @@ fn merge_sole_differing_keys(leaves: &mut Vec<ObjectLeaf>, ctx: &Canonicalizatio
         }
         first += 1;
     }
+    leaves.len() < entered
 }
 
 /// The one leaf `left` and `right` describe together, when they differ only in what they require
@@ -2363,7 +2344,7 @@ fn united_sole_key(
     {
         return None;
     }
-    let key = sole_differing_key(left, right)?;
+    let key = Arc::clone(sole_differing_key(left, right)?);
     let required = if left.required.contains(&key) {
         if right.required.contains(&key) {
             left.required.clone()
@@ -2406,36 +2387,185 @@ fn united_sole_key(
 }
 
 /// The single key whose required status or property entry separates the two leaves.
-fn sole_differing_key(left: &ObjectLeaf, right: &ObjectLeaf) -> Option<Arc<str>> {
-    let mut differing: Vec<Arc<str>> = Vec::new();
-    let note = |key: &Arc<str>, differing: &mut Vec<Arc<str>>| {
-        if !differing.iter().any(|seen| seen == key) {
-            differing.push(Arc::clone(key));
+fn sole_differing_key<'leaf>(
+    left: &'leaf ObjectLeaf,
+    right: &'leaf ObjectLeaf,
+) -> Option<&'leaf Arc<str>> {
+    let mut differing = differing_keys(left, right);
+    let key = differing.next()?;
+    differing.all(|other| other == key).then_some(key)
+}
+
+/// The keys whose required status or property entry separates the two leaves. A key separated by
+/// both comes twice.
+fn differing_keys<'leaf>(
+    left: &'leaf ObjectLeaf,
+    right: &'leaf ObjectLeaf,
+) -> impl Iterator<Item = &'leaf Arc<str>> {
+    let required = |leaf: &'leaf ObjectLeaf| leaf.required.iter().map(|key| (key, ()));
+    keys_apart(required(left), required(right))
+        .chain(keys_apart(left.properties.iter(), right.properties.iter()))
+}
+
+/// The keys that one of two sorted key lists lacks or holds with another value.
+fn keys_apart<'leaf, T: PartialEq>(
+    left: impl Iterator<Item = (&'leaf Arc<str>, T)>,
+    right: impl Iterator<Item = (&'leaf Arc<str>, T)>,
+) -> impl Iterator<Item = &'leaf Arc<str>> {
+    let (mut left, mut right) = (left.peekable(), right.peekable());
+    std::iter::from_fn(move || loop {
+        let order = match (left.peek(), right.peek()) {
+            (Some((left, _)), Some((right, _))) => left.cmp(right),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => return None,
+        };
+        match order {
+            Ordering::Less => return left.next().map(|(key, _)| key),
+            Ordering::Greater => return right.next().map(|(key, _)| key),
+            Ordering::Equal => {
+                let ((key, left), (_, right)) = (left.next()?, right.next()?);
+                if left != right {
+                    return Some(key);
+                }
+            }
         }
+    })
+}
+
+/// Whether each leaf is one shared leaf narrowed at a key of its own. No pass shrinks such leaves:
+/// an object that breaks the narrowing of every other leaf and keeps this one's matches this leaf
+/// alone.
+/// ```text
+/// e.g.  anyOf [
+///         {"type": "object", "required": ["b", "c"], "properties": {"a": false}},
+///         {"type": "object", "required": ["b", "c"], "properties": {"b": {"type": "null"}}},
+///         {"type": "object", "required": ["b", "c"], "properties": {"c": {"type": "null"}}}
+///       ]  =>  unchanged: {"a": 0, "b": null, "c": 0} matches the second branch alone
+/// ```
+fn each_leaf_narrows_its_own_key(leaves: &[ObjectLeaf], ctx: &CanonicalizationContext) -> bool {
+    let Some(shared) = shared_leaf(leaves) else {
+        return false;
     };
-    for key in left.required.iter() {
-        if !right.required.contains(key) {
-            note(key, &mut differing);
+    let mut named: AHashSet<&str> = AHashSet::with_capacity(shared.properties.len());
+    if !leaves.iter().all(|leaf| {
+        sole_differing_key(leaf, &shared)
+            .is_some_and(|key| named.insert(key) && narrows_at(leaf, &shared, key, ctx))
+    }) {
+        return false;
+    }
+    named.extend(
+        shared
+            .properties
+            .keys()
+            .chain(shared.required.iter())
+            .map(AsRef::as_ref),
+    );
+    // The object names every key at most, and takes more of them to reach a minimum.
+    shared
+        .effective_maximum()
+        .is_none_or(|maximum| BoundCardinality::from(named.len() as u64) <= maximum)
+        && (shared.sizes.minimum.is_none()
+            || (shared.additional.is_none() && shared.property_names.is_none()))
+}
+
+/// The leaf that each of `leaves` would narrow at a key of its own. Two of them then differ at the
+/// two keys they narrow, and a third agrees with the second at the key the first narrows.
+fn shared_leaf(leaves: &[ObjectLeaf]) -> Option<ObjectLeaf> {
+    let [first, second, third, ..] = leaves else {
+        return None;
+    };
+    if !leaves.iter().all(|leaf| {
+        leaf.violations.is_empty()
+            && leaf.sizes == first.sizes
+            && leaf.property_names == first.property_names
+            && leaf.pattern_properties == first.pattern_properties
+            && leaf.additional == first.additional
+    }) {
+        return None;
+    }
+    let apart: Vec<_> = differing_keys(second, third).take(3).collect();
+    let mut narrowed = differing_keys(first, second).filter(|key| !apart.contains(key));
+    let key = narrowed.next()?;
+    if narrowed.any(|other| other != key) {
+        return None;
+    }
+    let mut shared = first.clone();
+    match second.properties.get(key) {
+        Some(entry) => {
+            shared.properties.insert(Arc::clone(key), entry.clone());
+        }
+        None => {
+            shared.properties.remove(key);
         }
     }
-    for key in right.required.iter() {
-        if !left.required.contains(key) {
-            note(key, &mut differing);
-        }
+    match (
+        shared.required.binary_search(key),
+        second.required.binary_search(key),
+    ) {
+        (Ok(position), Err(_)) => shared.required = without_key(&shared.required, position),
+        (Err(position), Ok(_)) => shared.required = with_key(&shared.required, position, key),
+        _ => {}
     }
-    for (key, schema) in &left.properties {
-        if right.properties.get(key) != Some(schema) {
-            note(key, &mut differing);
-        }
+    Some(shared)
+}
+
+/// Whether `leaf`, differing from `shared` at `key` alone, accepts only what `shared` does there,
+/// with a value of its own left on both sides of the narrowing.
+fn narrows_at(
+    leaf: &ObjectLeaf,
+    shared: &ObjectLeaf,
+    key: &Arc<str>,
+    ctx: &CanonicalizationContext,
+) -> bool {
+    let requires = |leaf: &ObjectLeaf| leaf.required.binary_search(key).is_ok();
+    if requires(shared) && !requires(leaf) {
+        return false;
     }
-    for (key, schema) in &right.properties {
-        if left.properties.get(key) != Some(schema) {
-            note(key, &mut differing);
-        }
+    let own = key_schema(leaf, key, ctx);
+    let wider = key_schema(shared, key, ctx);
+    if matches!(own.kind(), SchemaKind::False) {
+        return holds_a_value(&wider, ctx);
     }
-    match differing.as_slice() {
-        [_] => differing.pop(),
-        _ => None,
+    if own == wider {
+        return requires(leaf) && !requires(shared);
+    }
+    // The widening pass compares entries as written, without reading `$ref` targets. An entry that
+    // is narrower only through a target is not one it leaves alone.
+    let written = ctx.reading_no_targets();
+    holds_exactly(written, || intersect(own.clone(), wider, written) == own)
+}
+
+/// Whether the schema accepts some value, as far as its own form or that of its target says. Any
+/// other symbolic kind may name nothing.
+fn holds_a_value(schema: &Schema, ctx: &CanonicalizationContext) -> bool {
+    if let SchemaKind::Reference(uri) = schema.kind() {
+        return ctx.definition(uri).is_some_and(holds_a_written_value);
+    }
+    holds_a_written_value(schema)
+}
+
+/// Whether the schema accepts some value, as far as its own form says. A symbolic kind may name
+/// nothing.
+fn holds_a_written_value(schema: &Schema) -> bool {
+    match schema.kind() {
+        SchemaKind::AnyOf(branches) => branches.as_slice().iter().any(holds_a_written_value),
+        SchemaKind::False
+        | SchemaKind::Not(_)
+        | SchemaKind::AllOf(_)
+        | SchemaKind::OneOf(_)
+        | SchemaKind::Reference(_)
+        | SchemaKind::Raw(_) => false,
+        SchemaKind::True
+        | SchemaKind::MultiType(_)
+        | SchemaKind::TypedGroup { .. }
+        | SchemaKind::String(_)
+        | SchemaKind::Integer(_)
+        | SchemaKind::Number(_)
+        | SchemaKind::Array(_)
+        | SchemaKind::Object(_)
+        | SchemaKind::Const(_)
+        | SchemaKind::Enum(_) => true,
     }
 }
 
