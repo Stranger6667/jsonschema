@@ -117,6 +117,18 @@ mod bench {
         json!({"$defs": defs, "$ref": "#/$defs/level0"})
     }
 
+    // The same chain with each level written inside the previous one.
+    fn chain_of_nested_all_of(levels: usize) -> Value {
+        let mut schema = json!({"properties": {format!("p{levels}"): {"type": "integer"}}});
+        for i in (0..levels).rev() {
+            schema = json!({
+                "properties": {format!("p{i}"): {"type": "integer"}},
+                "allOf": [schema],
+            });
+        }
+        schema
+    }
+
     // The fixture is a Swagger document, not a schema; rooted at three API objects, canonicalize
     // reads its `definitions` instead of returning `true`.
     fn kubernetes_api_schema() -> Value {
@@ -348,7 +360,8 @@ mod bench {
             json!({"$defs": defs, "allOf": parts, "unevaluatedProperties": false})
         };
 
-        let extended_definitions = chain_of_extended_definitions(400, false);
+        let many_extended_definitions = chain_of_extended_definitions(1600, false);
+        let many_nested_all_of = chain_of_nested_all_of(1600);
         let extended_closed_definitions = chain_of_extended_definitions(200, true);
 
         let wide_15_40 = wide(15, 40);
@@ -394,7 +407,8 @@ mod bench {
                 "unevaluated_properties_over_shared_condition",
                 &unevaluated_properties_over_shared_condition,
             ),
-            ("extended_definitions", &extended_definitions),
+            ("many_extended_definitions", &many_extended_definitions),
+            ("many_nested_all_of", &many_nested_all_of),
             ("extended_closed_definitions", &extended_closed_definitions),
             ("wide_15_40", &wide_15_40),
             ("wide_8_200", &wide_8_200),
