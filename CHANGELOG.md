@@ -80,6 +80,19 @@
 - `dereference` output failing to build when a keyword that a circular `$ref` overrides in Draft 4, 6 or 7 refers to a schema that is only in another such keyword.
 - `$ref` failing to resolve when the base URI has a fragment.
 
+#### Custom meta-schemas
+
+- Custom meta-schema in `jsonSchemaDialect` of an Open API document having no effect.
+- Schema Objects of an Open API document read as Draft 2020-12 when their custom `$schema` builds on another draft.
+- Vocabularies of a custom `$schema` ignored for a `$ref` to a location below an unknown keyword.
+- `Unknown vocabulary` error for Draft 4, 6 and 7 schemas when their custom meta-schema has a `$vocabulary`, which these drafts do not define.
+- Schemas read as Draft 2020-12 when their custom meta-schema has no `$schema` and the registry gives it another draft.
+- Retrieval of the meta-schema for `$schema` that names a known draft by another URI, such as `https://json-schema.org/draft-07/schema`.
+- `meta` functions failing or rejecting valid schemas when `$schema` names a meta-schema embedded in the checked schema.
+- `meta` functions with a registry failing for `$schema` that names a part of a draft, such as `https://json-schema.org/draft/2020-12/meta/validation`.
+- `meta` functions rejecting valid subschemas whose custom meta-schema has to be retrieved, in a schema that has a custom meta-schema itself.
+- `ValidationOptions::meta_validator_for` rejecting valid subschemas whose custom meta-schema has to be retrieved.
+
 #### `evaluate`
 
 - `$comment` and `$vocabulary` reported as annotations by `evaluate`.

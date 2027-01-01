@@ -112,6 +112,10 @@ impl<'a> StoredResource<'a> {
     pub(super) fn draft(&self) -> Draft {
         self.draft
     }
+
+    fn declared_dialect(&self) -> Option<&str> {
+        dialect_declared_by(self.contents(), self.openapi)
+    }
 }
 
 pub(super) type ResourceStore<'a> = AHashMap<Arc<Uri<String>>, Arc<StoredResource<'a>>>;
@@ -171,6 +175,8 @@ struct DeferredTarget<'a> {
     /// The base URI around the target, which differs from `base` when the target's own `$id` counts.
     enclosing_base: Arc<Uri<String>>,
     draft: Draft,
+    /// The innermost `$schema` on the way from the resource to the target.
+    declared: Option<Arc<str>>,
     contents: &'a Value,
 }
 
@@ -264,6 +270,10 @@ impl CrawlState {
     /// Queue `references` to be resolved as `$ref`s of added resources are.
     fn record_references(&mut self, references: impl IntoIterator<Item = Uri<String>>) {
         for reference in references {
+            if let Some(draft) = bundled_meta_schema_draft(reference.as_str()) {
+                self.referenced_meta_schema_drafts.insert(draft);
+                continue;
+            }
             self.record_name(&reference, NamedBy::Anywhere);
             self.external.insert((
                 reference.to_string(),
@@ -412,6 +422,12 @@ impl<'a> BuildState<'a> {
         }
     }
 
+    fn schema_object_draft(&self, default: Draft, schema: &Value) -> Draft {
+        openapi::schema_draft(default, schema, |draft, schema| {
+            self.drafts().detect(draft, schema)
+        })
+    }
+
     /// What to do with the entries of the index when the schema being crawled has the same names.
     fn existing_entries(&self) -> Existing<'a> {
         if self.crawl.in_reference_target {
@@ -539,6 +555,43 @@ pub(super) async fn index_resources_async<'a>(
     .await?;
     reject_replaced_openapi_documents(&state.index, documents)?;
     Ok((state.custom_metaschemas, state.index))
+}
+
+/// Index only the drafts that the custom meta-schemas `declared` build on. Their references are
+/// not followed, and one that leads to no draft has no effect on the others.
+pub(super) fn index_drafts<'a>(
+    pairs: impl IntoIterator<Item = (Uri<String>, PendingResource<'a>)>,
+    declared: impl IntoIterator<Item = String>,
+    baseline: Option<&'a Registry<'a>>,
+    retriever: &dyn Retrieve,
+    resolution_cache: &mut UriCache,
+    draft_override: Option<Draft>,
+) -> Result<Index<'a>, Error> {
+    let mut state = BuildState::new(baseline, Vec::new(), false, false);
+    let documents = ResourceStore::default();
+    let mut added = collect_resources(pairs, draft_override)?;
+    for declared in declared {
+        let Some(uri) = meta_schema_uri(&declared) else {
+            continue;
+        };
+        let draft = loop {
+            match underlying_draft(&declared, &added, &documents, &mut state, resolution_cache) {
+                Ok(draft) => break draft,
+                Err(UndecidedDraft::Circular { .. }) => break None,
+                Err(UndecidedDraft::Missing(uri)) => match retriever.retrieve(&uri) {
+                    Ok(contents) => {
+                        let default_draft = meta_schema_draft(draft_override);
+                        added.push(Added::retrieved(uri, contents, default_draft));
+                    }
+                    Err(_) => {
+                        state.index.custom_drafts.insert(uri, None);
+                    }
+                },
+            }
+        };
+        state.index.custom_drafts.insert(uri, draft);
+    }
+    Ok(state.index)
 }
 
 /// Build prepared local index data for all documents already in `documents`.
@@ -752,8 +805,18 @@ fn collect_resources<'a>(
     let mut has_self = false;
     for (uri, resource) in pairs {
         let key = Arc::new(uri);
-        let openapi_draft =
-            |document: &Value| draft.unwrap_or_else(|| openapi::default_draft(document));
+        let openapi_draft = |document: &Value| {
+            draft.unwrap_or_else(|| {
+                openapi::default_dialect(document)
+                    .map(Draft::from_schema_uri)
+                    // Without Schema Objects nothing is read by the custom meta-schema
+                    .filter(|draft| {
+                        *draft != Draft::Unknown
+                            || !openapi::schema_objects::<Untracked>(document).is_empty()
+                    })
+                    .unwrap_or_default()
+            })
+        };
         let (draft, document) = match resource {
             PendingResource::Value(value) => {
                 let draft = draft.unwrap_or_else(|| Draft::default().detect(&value));
@@ -884,15 +947,20 @@ fn enqueue_resources<'a>(
                     .register_openapi_document(&base_uri, &document, &base_uri);
                 documents.insert(Arc::clone(&base_uri), Arc::clone(&document));
             }
+            let dialect: Option<Arc<str>> =
+                document.declared_dialect().filter(is_custom).map(Arc::from);
             if let Some(document_root) = document.borrowed_contents() {
                 for schema in openapi::schema_objects::<Untracked>(document_root)
                     .into_iter()
                     .filter(|schema| schema.contents.is_object())
                 {
+                    if let Some(dialect) = &dialect {
+                        index_dialect(dialect, vec![schema.contents], draft, &mut state.index);
+                    }
                     state.queue.push_back(CrawlTask {
                         base_uri: Arc::clone(&base_uri),
                         document_root_uri: Arc::clone(&key),
-                        draft: openapi::schema_draft(draft, schema.contents),
+                        draft: state.schema_object_draft(draft, schema.contents),
                         target: CrawlTarget::Borrowed(schema.contents),
                     });
                 }
@@ -901,10 +969,13 @@ fn enqueue_resources<'a>(
                     .into_iter()
                     .filter(|schema| schema.contents.is_object())
                 {
+                    if let Some(dialect) = &dialect {
+                        index_dialect(dialect, vec![schema.contents], draft, &mut state.index);
+                    }
                     state.queue.push_back(CrawlTask {
                         base_uri: Arc::clone(&base_uri),
                         document_root_uri: Arc::clone(&key),
-                        draft: openapi::schema_draft(draft, schema.contents),
+                        draft: state.schema_object_draft(draft, schema.contents),
                         target: CrawlTarget::Pointer(schema.location),
                     });
                 }
@@ -941,6 +1012,14 @@ struct Added<'a> {
 }
 
 impl<'a> Added<'a> {
+    fn decide_draft(&mut self, draft: Draft) -> &StoredResource<'a> {
+        self.draft = draft;
+        let document =
+            Arc::get_mut(&mut self.document).expect("a document is shared only once it is stored");
+        document.draft = draft;
+        document
+    }
+
     /// A document of the registry being extended.
     fn prepared(uri: &Arc<Uri<String>>, resource: ResourceRef<'a>) -> Self {
         let draft = resource.draft();
@@ -968,6 +1047,29 @@ pub(super) fn meta_schema_uri(declared: &str) -> Option<Uri<String>> {
     let mut uri = uri::from_str(declared).ok()?;
     uri.set_fragment(None);
     Some(uri)
+}
+
+/// The `$schema` that `document` sets for the schemas in it. An Open API document is not a schema,
+/// so its own `$schema` has no meaning.
+fn dialect_declared_by(document: &Value, is_openapi: bool) -> Option<&str> {
+    if is_openapi {
+        openapi::default_dialect(document)
+    } else {
+        declared_meta_schema(document)
+    }
+}
+
+/// Whether the `$schema` `declared` does not name the meta-schema of a draft.
+fn is_custom(declared: &&str) -> bool {
+    Draft::from_schema_uri(declared) == Draft::Unknown
+}
+
+/// Whether the `$schema` `declared` names a meta-schema that the JSON Schema or Open API
+/// specifications publish. Nothing is retrieved for it.
+fn is_published_meta_schema(declared: &str) -> bool {
+    Draft::from_schema_uri(declared) != Draft::Unknown
+        || declared.starts_with("https://json-schema.org/draft/")
+        || declared.starts_with("http://json-schema.org/draft-")
 }
 
 pub(crate) fn declared_meta_schema(schema: &Value) -> Option<&str> {
@@ -1044,22 +1146,24 @@ fn next_missing_meta_schema<'a>(
     resolution_cache: &mut UriCache,
 ) -> Result<Option<Uri<String>>, Error> {
     while let Some(resource) = added.get(*decided_count) {
-        let declared = declared_meta_schema(resource.document.contents())
-            .filter(|_| resource.draft == Draft::Unknown && resource.base_uri.is_none());
+        let declared = resource
+            .document
+            .declared_dialect()
+            .filter(|_| resource.draft == Draft::Unknown);
         if let Some(declared) = declared {
             match underlying_draft(declared, added, documents, state, resolution_cache) {
                 Ok(Some(draft)) => {
-                    let resource = &mut added[*decided_count];
-                    resource.draft = draft;
-                    let document = Arc::get_mut(&mut resource.document)
-                        .expect("a document is shared only once it is stored");
-                    document.draft = draft;
+                    let document = added[*decided_count].decide_draft(draft);
                     // Earlier drafts read nothing but the draft from the meta-schema
                     if draft >= Draft::Draft201909 {
-                        if let Some(meta_schema) = declared_meta_schema(document.contents()) {
+                        if let Some(meta_schema) = document.declared_dialect() {
                             state.custom_metaschemas.push(meta_schema.to_string());
                         }
                     }
+                }
+                // Schema Objects are read without the meta-schema
+                Ok(None) if added[*decided_count].document.is_openapi() => {
+                    added[*decided_count].decide_draft(Draft::default());
                 }
                 Ok(None) => {}
                 Err(UndecidedDraft::Missing(uri)) => return Ok(Some(uri)),
@@ -1092,7 +1196,7 @@ fn next_missing_meta_schema<'a>(
 }
 
 /// Why a chain of meta-schemas does not tell the draft it builds on.
-enum UndecidedDraft {
+pub(super) enum UndecidedDraft {
     /// The meta-schema at this URI has to be retrieved.
     Missing(Uri<String>),
     /// The chain leads back to `repeated`.
@@ -1102,8 +1206,60 @@ enum UndecidedDraft {
     },
 }
 
-/// The draft at the end of the chain of meta-schemas that starts with the `$schema` `declared`,
-/// `None` when the chain does not lead to one.
+/// Follow the `$schema` `declared` through custom meta-schemas to the draft they build on, `None`
+/// when they do not lead to one.
+///
+/// `decided` tells the drafts found before and `find` the meta-schema at a URI. The URIs of the
+/// meta-schemas on the way are added to `chain`.
+pub(super) fn follow_meta_schemas<'v>(
+    mut declared: &'v str,
+    chain: &mut Vec<Uri<String>>,
+    decided: impl Fn(&Uri<String>) -> Option<Option<Draft>>,
+    mut find: impl FnMut(&Uri<String>) -> Option<ResourceRef<'v>>,
+) -> Result<Option<Draft>, UndecidedDraft> {
+    loop {
+        let known = match Draft::from_schema_uri(declared) {
+            Draft::Unknown => bundled_meta_schema_draft(declared),
+            draft => Some(draft),
+        };
+        if known.is_some() {
+            return Ok(known);
+        }
+        let Some(uri) = meta_schema_uri(declared) else {
+            return Ok(None);
+        };
+        if let Some(draft) = decided(&uri) {
+            return Ok(draft);
+        }
+        if chain.contains(&uri) {
+            return Err(UndecidedDraft::Circular {
+                chain: std::mem::take(chain),
+                repeated: uri,
+            });
+        }
+        let Some(resource) = find(&uri) else {
+            // The crawl does not retrieve these either
+            if declared.starts_with('#')
+                || uri::is_relative(declared)
+                || is_published_meta_schema(declared)
+            {
+                return Ok(None);
+            }
+            return Err(UndecidedDraft::Missing(uri));
+        };
+        chain.push(uri);
+        if resource.draft() != Draft::Unknown {
+            return Ok(Some(resource.draft()));
+        }
+        let Some(next) = declared_meta_schema(resource.contents()) else {
+            return Ok(None);
+        };
+        declared = next;
+    }
+}
+
+/// The draft that the `$schema` `declared` leads to while the registry is built, `None` when it
+/// does not lead to one.
 fn underlying_draft<'a>(
     declared: &str,
     added: &[Added<'a>],
@@ -1111,70 +1267,29 @@ fn underlying_draft<'a>(
     state: &mut BuildState<'a>,
     resolution_cache: &mut UriCache,
 ) -> Result<Option<Draft>, UndecidedDraft> {
-    let mut chain: Vec<Uri<String>> = Vec::new();
-    let mut declared = declared;
-    let draft = loop {
-        let known = match Draft::from_schema_uri(declared) {
-            Draft::Unknown => bundled_meta_schema_draft(declared),
-            draft => Some(draft),
-        };
-        if known.is_some() {
-            break known;
-        }
-        let Some(uri) = meta_schema_uri(declared) else {
-            break None;
-        };
-        if let Some(draft) = state.index.custom_drafts.get(&uri) {
-            break *draft;
-        }
-        if chain.contains(&uri) {
-            return Err(UndecidedDraft::Circular {
-                chain,
-                repeated: uri,
-            });
-        }
-        let resource = added
+    let mut chain = Vec::new();
+    let find = |uri: &Uri<String>| {
+        added
             .iter()
-            .find(|other| *other.key == uri && other.base_uri.is_none())
+            .find(|other| *other.key == *uri && other.base_uri.is_none())
             .map(|other| ResourceRef::new(other.document.contents(), other.draft))
             .or_else(|| {
                 let document = documents
-                    .get(&uri)
+                    .get(uri)
                     .filter(|document| !document.is_openapi())?;
                 Some(ResourceRef::new(document.contents(), document.draft()))
             })
-            .or_else(|| state.index.resources.get(&uri)?.resolve())
-            .or_else(|| state.baseline?.resource_by_uri(&uri))
+            .or_else(|| state.index.resources.get(uri)?.resolve())
+            .or_else(|| state.baseline?.resource_by_uri(uri))
             .or_else(|| {
                 added.iter().chain(&state.added).find_map(|other| {
-                    embedded_resource(
-                        other.document.contents(),
-                        &other.key,
-                        &uri,
-                        resolution_cache,
-                    )
+                    let document = ResourceRef::new(other.document.contents(), other.draft);
+                    embedded_resource(document, &other.key, uri, resolution_cache)
                 })
-            });
-        let Some(resource) = resource else {
-            // The crawl does not retrieve these either
-            if declared.starts_with('#')
-                || uri::is_relative(declared)
-                || declared.starts_with("https://json-schema.org/draft/")
-                || declared.starts_with("http://json-schema.org/draft-")
-            {
-                break None;
-            }
-            return Err(UndecidedDraft::Missing(uri));
-        };
-        chain.push(uri);
-        if resource.draft() != Draft::Unknown {
-            break Some(resource.draft());
-        }
-        let Some(next) = declared_meta_schema(resource.contents()) else {
-            break None;
-        };
-        declared = next;
+            })
     };
+    let decided = |uri: &Uri<String>| state.index.custom_drafts.get(uri).copied();
+    let draft = follow_meta_schemas(declared, &mut chain, decided, find)?;
     for uri in chain {
         state.index.custom_drafts.insert(uri, draft);
     }
@@ -1182,27 +1297,35 @@ fn underlying_draft<'a>(
 }
 
 /// The schema inside `document` whose identifier is `uri`, before `document` is indexed.
-fn embedded_resource<'v>(
-    document: &'v Value,
+pub(super) fn embedded_resource<'v>(
+    document: ResourceRef<'v>,
     document_uri: &Arc<Uri<String>>,
     uri: &Uri<String>,
     resolution_cache: &mut UriCache,
 ) -> Option<ResourceRef<'v>> {
-    let mut pending = vec![(Arc::clone(document_uri), document)];
-    while let Some((enclosing, schema)) = pending.pop() {
-        // The draft of the document is not known, so either keyword may hold the identifier
+    let mut pending = vec![(
+        Arc::clone(document_uri),
+        document.draft(),
+        document.contents(),
+    )];
+    while let Some((enclosing, draft, schema)) = pending.pop() {
+        // The draft may not be known, so either keyword may hold the identifier
         let base = ["$id", "id"]
             .iter()
             .find_map(|keyword| schema.get(*keyword)?.as_str())
             .and_then(|id| resolve_id(&enclosing, id, resolution_cache).ok())
             .unwrap_or(enclosing);
         if *base == *uri {
-            return Some(ResourceRef::new(schema, Draft::default().detect(schema)));
+            return Some(ResourceRef::new(schema, draft));
         }
+        let draft = match draft {
+            Draft::Unknown => Draft::default(),
+            draft => draft,
+        };
         pending.extend(
             Draft::default()
                 .subresources_of(schema)
-                .map(|child| (Arc::clone(&base), child)),
+                .map(|child| (Arc::clone(&base), draft.detect(child), child)),
         );
     }
     None
@@ -2581,17 +2704,53 @@ fn index_nested_dialect(
     {
         return;
     }
-    let dialect: Arc<str> = Arc::from(meta_schema);
-    let mut pending: Vec<&Value> = draft.subresources_of(subschema).collect();
-    while let Some(child) = pending.pop() {
-        if child.get("$schema").is_some() {
+    let dialect = Arc::from(meta_schema);
+    let children = draft.subresources_of(subschema).collect();
+    index_dialect(&dialect, children, draft, index);
+}
+
+/// Index `schemas` and what is below them under `dialect`, up to those with a `$schema` of their
+/// own.
+fn index_dialect(
+    dialect: &Arc<str>,
+    mut schemas: Vec<&Value>,
+    draft: Draft,
+    index: &mut Index<'_>,
+) {
+    while let Some(schema) = schemas.pop() {
+        if schema.get("$schema").is_some() {
             continue;
         }
-        index
+        let indexed = index
             .nested_dialects
-            .insert(schema_ptr(child), Arc::clone(&dialect));
-        pending.extend(draft.subresources_of(child));
+            .insert(schema_ptr(schema), Arc::clone(dialect));
+        // What is below is indexed too
+        if indexed.is_some_and(|indexed| indexed == *dialect) {
+            continue;
+        }
+        schemas.extend(draft.subresources_of(schema));
     }
+}
+
+/// The `$schema` that decides the vocabularies of a reference target found in `resource` with
+/// `declared` as the innermost `$schema` on the way. `None` when the draft decides them.
+fn dialect_of_target(
+    resource: &ReferencedResource<'_, '_>,
+    declared: Option<Arc<str>>,
+    state: &BuildState<'_>,
+) -> Option<Arc<str>> {
+    if declared.is_some() {
+        return declared;
+    }
+    let root = resource.stored.contents();
+    if let Some(dialect) = state.index.nested_dialects.get(&schema_ptr(root)) {
+        return Some(Arc::clone(dialect));
+    }
+    state
+        .baseline
+        .and_then(|baseline| baseline.nested_dialect(root))
+        .or_else(|| dialect_declared_by(root, resource.is_openapi).filter(is_custom))
+        .map(Arc::from)
 }
 
 // Children arrive with their parent's draft; a child's own `$schema` switches it. Entry nodes
@@ -2672,11 +2831,7 @@ fn record_refs<'doc>(
             }
         }
         let is_local = reference.starts_with('#');
-        if key == "$schema"
-            && (reference.starts_with("https://json-schema.org/draft/")
-                || reference.starts_with("http://json-schema.org/draft-")
-                || openapi::is_dialect(reference))
-        {
+        if key == "$schema" && is_published_meta_schema(reference) {
             // One of the meta-schemas that make up a draft may name vocabularies of its own
             if Draft::from_schema_uri(reference) == Draft::Unknown {
                 if let Some(draft) = bundled_meta_schema_draft(reference) {
@@ -2950,11 +3105,21 @@ fn crawl_reference_target<'r: 'doc, 'doc>(
         base,
         enclosing_base,
         draft,
+        declared,
         contents,
     }) = resolve_deferred_target(&resource, pointer_path, state.drafts(), resolution_cache)?
     else {
         return Ok(());
     };
+    if !state
+        .index
+        .nested_dialects
+        .contains_key(&schema_ptr(contents))
+    {
+        if let Some(dialect) = dialect_of_target(&resource, declared, state) {
+            index_dialect(&dialect, vec![contents], draft, &mut state.index);
+        }
+    }
     // Another crawl may have reached this target.
     let context = visited_schema_context(&base, draft, contents);
     if state.crawl.crawled_in_targets.contains(&(context, false))
@@ -3136,6 +3301,7 @@ fn resolve_deferred_target<'doc>(
     let mut draft = resource.draft;
     let mut base = Arc::clone(&resource.base);
     let mut enclosing_base = Arc::clone(&base);
+    let mut declared = None;
     let mut rest = pointer_path.strip_prefix('/');
 
     if resource.is_openapi {
@@ -3143,8 +3309,11 @@ fn resolve_deferred_target<'doc>(
             rest.and_then(|pointer| openapi::enter_schema_object(contents, pointer))
         {
             contents = entered.contents;
-            draft = openapi::schema_draft(draft, contents);
+            draft = openapi::schema_draft(draft, contents, |draft, schema| {
+                drafts.detect(draft, schema)
+            });
             base = enter_id(&base, draft, contents, resolution_cache)?;
+            declared = declared_meta_schema(contents);
             rest = entered.rest;
         }
     }
@@ -3175,17 +3344,23 @@ fn resolve_deferred_target<'doc>(
             }
             base = own_base;
             draft = own;
+            declared = declared_meta_schema(contents).or(declared);
         }
     }
     if !in_subschema {
-        draft = draft_outside_keywords(&segments, |schema| drafts.detect(draft, schema))
-            .unwrap_or(draft);
+        if let Some((schema, own)) =
+            draft_outside_keywords(&segments, |schema| drafts.detect(draft, schema))
+        {
+            draft = own;
+            declared = declared_meta_schema(schema);
+        }
     }
 
     Ok(Some(DeferredTarget {
         base,
         enclosing_base,
         draft,
+        declared: declared.map(Arc::from),
         contents,
     }))
 }
@@ -5594,10 +5769,12 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_prepare_does_not_retrieve_an_openapi_dialect() {
-        const DIALECT: &str = "https://spec.openapis.org/oas/3.1/dialect/base";
-        let document = json!({"$schema": DIALECT, "items": {"$schema": DIALECT}});
+    #[test_case("https://spec.openapis.org/oas/3.1/dialect/base", Draft::Draft202012; "Open API dialect")]
+    #[test_case("https://json-schema.org/draft-07/schema#", Draft::Draft7; "draft 7 over https")]
+    #[test_case("https://json-schema.org/draft-04/schema", Draft::Draft4; "draft 4 over https")]
+    #[test_case("http://json-schema.org/schema#", Draft::Draft202012; "the version-less URI")]
+    fn test_prepare_does_not_retrieve_a_known_meta_schema(meta_schema: &str, draft: Draft) {
+        let document = json!({"$schema": meta_schema, "items": {"$schema": meta_schema}});
         let requested = Arc::new(Mutex::new(Vec::new()));
         let registry = Registry::new()
             .retriever(RecordingRetriever {
@@ -5609,11 +5786,11 @@ mod tests {
             .prepare()
             .expect("Registry should prepare");
 
-        assert_eq!(draft_of(&registry, "http://x/doc.json"), Draft::Draft202012);
-        assert!(requested
-            .lock()
-            .expect("No panic while recording")
-            .is_empty());
+        assert_eq!(draft_of(&registry, "http://x/doc.json"), draft);
+        assert_eq!(
+            *requested.lock().expect("No panic while recording"),
+            Vec::<String>::new()
+        );
     }
 
     #[test_case(|subschema| json!({"items": subschema}); "below a keyword")]
@@ -5918,6 +6095,49 @@ mod tests {
         let mut requested = requested.lock().expect("No panic while recording").clone();
         requested.sort_unstable();
         assert_eq!(requested, expected);
+    }
+
+    // `jsonSchemaDialect` is the `$schema` of the Schema Objects that have none
+    #[test_case(json!({}), None; "that cannot be retrieved")]
+    #[test_case(json!({"http://x/meta": {"$schema": "http://x/gone"}}), Some("Unknown meta-schema: 'http://x/gone'. Custom meta-schemas must be registered in the registry before use"); "with a meta-schema that cannot be retrieved")]
+    #[test_case(json!({"http://x/meta": {"$ref": "http://x/gone"}}), Some("Resource 'http://x/gone' is not present in a registry and retrieving it failed: Failed to find http://x/gone"); "with a reference that cannot be retrieved")]
+    #[test_case(json!({"http://x/meta": {"$schema": "http://x/meta"}}), Some("Circular meta-schema reference detected at 'http://x/meta'"); "of itself")]
+    #[allow(clippy::needless_pass_by_value)]
+    fn test_prepare_openapi_document_with_a_custom_meta_schema(
+        schemas: Value,
+        expected: Option<&str>,
+    ) {
+        let prepare = |document: Value| {
+            let requested = Arc::new(Mutex::new(Vec::new()));
+            let error = Registry::new()
+                .retriever(RecordingRetriever {
+                    schemas: serde_json::from_value(schemas.clone()).expect("Schemas by URI"),
+                    requested: Arc::clone(&requested),
+                })
+                .add(OPENAPI_URI, OpenApi::document(document))
+                .expect("Document should be accepted")
+                .prepare()
+                .err()
+                .map(|error| error.to_string());
+            let requested = requested.lock().expect("No panic while recording").clone();
+            (error, requested)
+        };
+
+        let (error, _) = prepare(json!({
+            "openapi": "3.1.0",
+            "components": {"schemas": {"Item": {"$schema": "http://x/meta"}}}
+        }));
+        assert_eq!(error.as_deref(), expected);
+        let (error, _) = prepare(json!({
+            "openapi": "3.1.0",
+            "jsonSchemaDialect": "http://x/meta",
+            "components": {"schemas": {"Item": {}}}
+        }));
+        assert_eq!(error.as_deref(), expected);
+        let without_schema_objects = prepare(
+            json!({"openapi": "3.1.0", "jsonSchemaDialect": "http://x/meta", "components": {}}),
+        );
+        assert_eq!(without_schema_objects, (None, Vec::new()));
     }
 
     struct RecordingRetriever {

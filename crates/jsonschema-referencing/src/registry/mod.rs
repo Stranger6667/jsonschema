@@ -16,7 +16,7 @@ use crate::{
 
 mod build;
 pub(crate) use build::declared_meta_schema;
-use build::{KnownResources, ResourceStore, StoredResource};
+use build::{KnownResources, ResourceStore, StoredResource, UndecidedDraft};
 
 mod equivalence;
 mod index;
@@ -243,6 +243,38 @@ impl<'a> RegistryBuilder<'a> {
         })
     }
 
+    /// Build a registry that tells the draft of a schema whose `$schema` is one of `declared` and
+    /// holds no resources. A meta-schema embedded in an added resource is not retrieved, and one
+    /// that leads to no draft is left out.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the `$self` of an added Open API document is invalid.
+    #[doc(hidden)]
+    pub fn prepare_drafts(
+        self,
+        declared: impl IntoIterator<Item = String>,
+    ) -> Result<Registry<'a>, Error> {
+        let mut resolution_cache = UriCache::new(self.shared_ids());
+        let index = build::index_drafts(
+            self.pending,
+            declared,
+            self.baseline,
+            &*self.retriever,
+            &mut resolution_cache,
+            self.draft,
+        )?;
+        Ok(Registry {
+            baseline: self.baseline,
+            resolution_cache: resolution_cache.into_shared(),
+            known_resources: KnownResources::default(),
+            has_openapi_documents: self
+                .baseline
+                .is_some_and(|baseline| baseline.has_openapi_documents),
+            index,
+        })
+    }
+
     #[cfg(feature = "retrieve-async")]
     /// Retrieve every external resource the added ones reference, asynchronously, and build
     /// the registry.
@@ -377,6 +409,26 @@ impl<'a> Registry<'a> {
             has_openapi_documents: false,
         }
     }
+
+    /// The schema in `document`, which is stored under `document_uri`, whose identifier is `uri`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn embedded_resource<'v>(
+        document: &'v Value,
+        document_uri: &Uri<String>,
+        uri: &Uri<String>,
+    ) -> Option<&'v Value> {
+        let document = ResourceRef::new(document, Draft::default().detect(document));
+        let mut resolution_cache = UriCache::new(SharedIds::default());
+        build::embedded_resource(
+            document,
+            &Arc::new(document_uri.clone()),
+            uri,
+            &mut resolution_cache,
+        )
+        .map(|resource| resource.contents())
+    }
+
     /// Returns `true` if the registry contains a resource at the given URI.
     ///
     /// Returns `false` if the URI is malformed.
@@ -424,23 +476,18 @@ impl<'a> Registry<'a> {
     ) -> VocabularySet {
         // Only a custom meta-schema declares vocabularies of its own; every other schema takes
         // them from `draft`, which the caller may have chosen over the `$schema` declaration.
-        match declared.map_or(draft, Draft::from_schema_uri) {
-            Draft::Unknown => {
-                if let Some(specification) = declared {
-                    if let Ok(mut uri) = uri::from_str(specification) {
-                        uri.set_fragment(None);
-                        if let Some(resource) = self.resource_by_uri(&uri) {
-                            if let Ok(Some(vocabularies)) = vocabularies::find(resource.contents())
-                            {
-                                return vocabularies;
-                            }
-                        }
-                    }
-                }
-                draft.default_vocabularies()
-            }
-            _ => draft.default_vocabularies(),
-        }
+        // `$vocabulary` is not a keyword before Draft 2019-09.
+        declared
+            .filter(|declared| {
+                draft >= Draft::Draft201909 && Draft::from_schema_uri(declared) == Draft::Unknown
+            })
+            .and_then(build::meta_schema_uri)
+            .and_then(|uri| {
+                self.resource_by_uri(&uri)
+                    .or_else(|| meta::bundled_meta_schema(uri.as_str()))
+            })
+            .and_then(|meta_schema| vocabularies::find(meta_schema.contents()).ok()?)
+            .unwrap_or_else(|| draft.default_vocabularies())
     }
 
     /// Resolves `uri` against `base` and returns the resulting absolute URI.
@@ -569,23 +616,42 @@ impl<'a> Registry<'a> {
 
     #[cold]
     fn custom_draft(&self, schema: &Value) -> Draft {
-        let Some(declared) = build::declared_meta_schema(schema) else {
-            return Draft::Unknown;
-        };
-        if let Some(draft) = meta::bundled_meta_schema_draft(declared) {
-            return draft;
-        }
-        let Some(uri) = build::meta_schema_uri(declared) else {
-            return Draft::Unknown;
-        };
-        let mut registry = Some(self);
-        while let Some(current) = registry {
-            if let Some(Some(draft)) = current.index.custom_drafts.get(&uri) {
-                return *draft;
+        build::declared_meta_schema(schema)
+            .and_then(|declared| self.meta_schema_draft(declared).ok()?)
+            .unwrap_or(Draft::Unknown)
+    }
+
+    /// The draft that `declared`, a `$schema`, leads to, `None` when the registry does not hold a
+    /// meta-schema that tells it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the meta-schemas name each other in a circle.
+    #[doc(hidden)]
+    pub fn meta_schema_draft(&self, declared: &str) -> Result<Option<Draft>, Error> {
+        match build::follow_meta_schemas(
+            declared,
+            &mut Vec::new(),
+            |uri| self.decided_draft(uri).map(Some),
+            |uri| self.resource_by_uri(uri),
+        ) {
+            Ok(draft) => Ok(draft),
+            Err(UndecidedDraft::Missing(_)) => Ok(None),
+            Err(UndecidedDraft::Circular { repeated, .. }) => {
+                Err(Error::circular_metaschema(repeated.as_str()))
             }
-            registry = current.baseline;
         }
-        Draft::Unknown
+    }
+
+    /// The draft found for the custom meta-schema at `uri` while this registry or one below it was
+    /// built.
+    fn decided_draft(&self, uri: &Uri<String>) -> Option<Draft> {
+        self.index
+            .custom_drafts
+            .get(uri)
+            .copied()
+            .flatten()
+            .or_else(|| self.baseline?.decided_draft(uri))
     }
 
     pub(crate) fn resource_by_uri(&self, uri: &Uri<String>) -> Option<ResourceRef<'_>> {

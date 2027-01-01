@@ -134,22 +134,23 @@ impl<'i, R, F: Json> ValidationOptions<'i, R, F> {
         self.email_options.as_ref()
     }
 
-    pub(crate) fn resolve_draft_from_registry(
-        uri: &str,
-        registry: &referencing::Registry<'_>,
-    ) -> Result<Draft, referencing::Error> {
-        let uri = uri.trim_end_matches('#');
-        let draft = crate::meta::walk_meta_schema_chain(uri, |current_uri| {
-            let uri = referencing::uri::from_str(current_uri)?;
-            let resolver = registry.resolver(uri);
-            let resolved = resolver.lookup("")?;
-            Ok(resolved.contents().clone())
-        });
-        match draft {
-            // The schema itself or the retriever may have the meta-schema
-            Err(referencing::Error::Unretrievable { .. }) => Ok(Draft::Unknown),
-            result => result,
+    /// The draft of the root schema: the one set explicitly, otherwise the one its `$schema` leads
+    /// to. `Draft::Unknown` when only the schema itself or the retriever has the meta-schema.
+    fn root_draft(&self, contents: &Value) -> Result<Draft, referencing::Error> {
+        if let Some(draft) = self.draft {
+            return Ok(draft);
         }
+        let detected = Draft::default().detect(contents);
+        if detected != Draft::Unknown {
+            return Ok(detected);
+        }
+        let (Some(registry), Some(declared)) = (
+            self.registry,
+            contents.get("$schema").and_then(Value::as_str),
+        ) else {
+            return Ok(detected);
+        };
+        Ok(registry.meta_schema_draft(declared)?.unwrap_or(detected))
     }
 
     /// Sets the JSON Schema draft version.
@@ -748,37 +749,14 @@ impl<F: Json> ValidationOptions<'_, Arc<dyn referencing::Retrieve>, F> {
         schema: &Value,
     ) -> Result<MetaValidator<'static>, ValidationError<'static>> {
         match self.draft {
-            Some(draft) => Ok(validator_for_draft(draft)),
-            None => validator_for_with_retriever(schema, &self.retriever),
+            Some(draft) => Ok(validator_for_draft(draft)
+                .with_retriever(Arc::clone(&self.retriever), self.base_uri.clone())),
+            None => validator_for_with_retriever(schema, &self.retriever, self.base_uri.as_deref()),
         }
     }
 
     pub(crate) fn draft_for(&self, contents: &Value) -> Result<Draft, referencing::Error> {
-        // Preference:
-        //  - Explicitly set
-        //  - Autodetected (with registry resolution for custom meta-schemas)
-        //  - Default
-        if let Some(draft) = self.draft {
-            Ok(draft)
-        } else {
-            let default = Draft::default();
-            let detected = default.detect(contents);
-
-            // If detected draft is Unknown (custom meta-schema), try to resolve it.
-            if detected == Draft::Unknown {
-                if let Some(registry) = self.registry {
-                    if let Some(meta_schema_uri) = contents
-                        .as_object()
-                        .and_then(|obj| obj.get("$schema"))
-                        .and_then(|s| s.as_str())
-                    {
-                        return Self::resolve_draft_from_registry(meta_schema_uri, registry);
-                    }
-                }
-            }
-
-            Ok(detected)
-        }
+        self.root_draft(contents)
     }
 
     /// Set a retriever to fetch external resources.
@@ -1006,29 +984,7 @@ impl<F: Json> ValidationOptions<'_, Arc<dyn referencing::AsyncRetrieve>, F> {
     }
     #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     pub(crate) async fn draft_for(&self, contents: &Value) -> Result<Draft, referencing::Error> {
-        // Preference:
-        //  - Explicitly set
-        //  - Autodetected (with registry resolution for custom meta-schemas)
-        //  - Default
-        if let Some(draft) = self.draft {
-            Ok(draft)
-        } else {
-            let default = Draft::default();
-            let detected = default.detect(contents);
-            // If detected draft is Unknown (custom meta-schema), try to resolve it.
-            if detected == Draft::Unknown {
-                if let Some(registry) = self.registry {
-                    if let Some(meta_schema_uri) = contents
-                        .as_object()
-                        .and_then(|obj| obj.get("$schema"))
-                        .and_then(|s| s.as_str())
-                    {
-                        return Self::resolve_draft_from_registry(meta_schema_uri, registry);
-                    }
-                }
-            }
-            Ok(detected)
-        }
+        self.root_draft(contents)
     }
 }
 

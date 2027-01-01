@@ -2033,6 +2033,8 @@ pub(crate) struct SchemaScan {
     /// Whether `$schema` appears anywhere below the root. A document without it has one dialect
     /// and never needs the schema-aware traversal, which costs several times more.
     pub(crate) has_nested_schema_keyword: bool,
+    /// Whether one of them does not name the meta-schema of a draft.
+    pub(crate) has_nested_custom_schema_keyword: bool,
 }
 
 impl SchemaScan {
@@ -2052,7 +2054,12 @@ impl SchemaScan {
             Value::Object(map) => {
                 self.objects += 1;
                 for (key, child) in map {
-                    self.has_nested_schema_keyword |= key == "$schema";
+                    if key == "$schema" {
+                        self.has_nested_schema_keyword = true;
+                        self.has_nested_custom_schema_keyword |= child
+                            .as_str()
+                            .is_some_and(|uri| Draft::from_schema_uri(uri) == Draft::Unknown);
+                    }
                     self.visit(child);
                 }
             }
@@ -2386,7 +2393,7 @@ impl<'a> NestedDialects<'a> {
     ) {
         for subschema in draft.subresources_of(schema) {
             let own = match registry {
-                Some(registry) => detect_draft(draft, subschema, registry),
+                Some(registry) => registry.detect_draft(draft, subschema),
                 None => draft.detect(subschema),
             };
             if own != meta_draft && own != Draft::Unknown {
@@ -2406,19 +2413,6 @@ impl<'a> NestedDialects<'a> {
         let enclosing =
             without_nested_dialects(schema, &self.subschemas, &Location::new(), &mut nested);
         Some(SplitSchema { enclosing, nested })
-    }
-}
-
-/// The draft of `schema`, which a schema in `draft` encloses. The registry may hold its custom
-/// meta-schema but not `schema`, and then has no draft recorded for it.
-fn detect_draft(draft: Draft, schema: &Value, registry: &Registry<'_>) -> Draft {
-    match registry.detect_draft(draft, schema) {
-        Draft::Unknown => schema
-            .get("$schema")
-            .and_then(Value::as_str)
-            .and_then(|uri| crate::meta::draft_in_registry(uri, registry))
-            .unwrap_or(Draft::Unknown),
-        draft => draft,
     }
 }
 

@@ -149,22 +149,22 @@ impl<'r> ResourceRef<'r> {
         if !in_subschema {
             draft =
                 draft_outside_keywords(&segments, |schema| resolver.detect_draft(draft, schema))
-                    .unwrap_or(draft);
+                    .map_or(draft, |(_, draft)| draft);
         }
         Ok(Resolved::new(contents, resolver, draft))
     }
 }
 
-/// The draft declared for the value at `segments`, where no keyword leads: that of the innermost
-/// `$schema` on the way, when its keywords lead on to the value.
+/// The draft declared for the value at `segments`, where no keyword leads, with the schema that
+/// declares it: the innermost with a `$schema` on the way, when its keywords lead on to the value.
 #[cold]
-pub(crate) fn draft_outside_keywords(
-    segments: &Segments,
+pub(crate) fn draft_outside_keywords<'v>(
+    segments: &Segments<'v>,
     detect: impl Fn(&Value) -> Draft,
-) -> Option<Draft> {
+) -> Option<(&'v Value, Draft)> {
     let (schema, below) = segments.split_at_last(|value| declared_meta_schema(value).is_some())?;
     let draft = detect(schema);
-    draft.is_subschema(&below).then_some(draft)
+    draft.is_subschema(&below).then_some((schema, draft))
 }
 
 /// Unescape JSON Pointer path segments by converting `~1` to `/` and `~0` to `~`.

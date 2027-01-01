@@ -1828,15 +1828,15 @@ pub fn async_options<'i>() -> ValidationOptions<'i, std::sync::Arc<dyn AsyncRetr
 /// Validating schema documents against their meta-schemas.
 pub mod meta {
     use crate::{
-        error::ValidationError, options::ValidationOptions, retriever::DefaultRetriever, Draft,
+        compiler::DEFAULT_BASE_URI, error::ValidationError, retriever::DefaultRetriever, Draft,
         Json, Node, Object, Registry, SerdeJson, Validator,
     };
-    use ahash::AHashSet;
-    use referencing::Retrieve;
+    use referencing::{Retrieve, Uri, SPECIFICATIONS};
     use serde_json::Value;
     use std::{
         any::{Any, TypeId},
         borrow::Cow,
+        iter,
         sync::{Arc, OnceLock, RwLock},
     };
 
@@ -1987,24 +1987,36 @@ pub mod meta {
     }
 
     mod validator_handle {
-        #[cfg(all(feature = "macros", not(target_family = "wasm")))]
-        use crate::Draft;
         use crate::{
-            compiler::{split_by_draft, SchemaScan, SplitSchema},
-            meta::validator_for_draft,
-            ErrorIterator, Evaluation, Registry, ValidationError, Validator,
+            compiler::{split_by_draft, SchemaScan, SplitSchema, DEFAULT_BASE_URI},
+            meta::{nested_drafts, validator_for_draft},
+            Draft, ErrorIterator, Evaluation, Registry, SerdeJson, ValidationError, Validator,
         };
+        use referencing::Retrieve;
         use serde_json::Value;
-        use std::{iter, marker::PhantomData, ops::Deref};
+        use std::{borrow::Cow, iter, marker::PhantomData, ops::Deref, sync::Arc};
 
         /// Handle to a meta-schema [`Validator`].
         ///
-        /// A subschema whose `$schema` names another bundled draft is checked against the
-        /// meta-schema of that draft, by the methods defined here.
+        /// A subschema whose `$schema` leads to another draft is checked against the meta-schema of
+        /// that draft, by the methods defined here.
         pub struct MetaValidator<'a> {
             inner: MetaValidatorInner<'a>,
-            /// Finds the drafts that the custom meta-schemas of subschemas build on.
-            registry: Option<&'a Registry<'a>>,
+            custom_meta_schemas: CustomMetaSchemas<'a>,
+        }
+
+        /// What tells the drafts that the custom meta-schemas of subschemas build on.
+        enum CustomMetaSchemas<'a> {
+            /// The registry made for the schema around, `None` when it needed none.
+            Decided(Option<&'a Registry<'a>>),
+            /// Only those embedded in the checked schema.
+            Embedded,
+            EmbeddedOrRegistry(&'a Registry<'a>),
+            EmbeddedOrRetrieved {
+                retriever: Arc<dyn Retrieve>,
+                /// The base URI of the checked schema.
+                base_uri: Option<String>,
+            },
         }
 
         // Native builds borrow cached validators or own one built for a custom meta-schema; wasm
@@ -2040,13 +2052,59 @@ pub mod meta {
             fn new(inner: MetaValidatorInner<'a>) -> Self {
                 Self {
                     inner,
-                    registry: None,
+                    custom_meta_schemas: CustomMetaSchemas::Embedded,
                 }
             }
 
-            pub(crate) fn with_registry(mut self, registry: Option<&'a Registry<'a>>) -> Self {
-                self.registry = registry;
+            pub(crate) fn with_registry(mut self, registry: &'a Registry<'a>) -> Self {
+                self.custom_meta_schemas = CustomMetaSchemas::EmbeddedOrRegistry(registry);
                 self
+            }
+
+            pub(crate) fn with_retriever(
+                mut self,
+                retriever: Arc<dyn Retrieve>,
+                base_uri: Option<String>,
+            ) -> Self {
+                self.custom_meta_schemas = CustomMetaSchemas::EmbeddedOrRetrieved {
+                    retriever,
+                    base_uri,
+                };
+                self
+            }
+
+            /// The registry that tells the drafts of the subschemas of `schema`. A custom
+            /// meta-schema that leads to no draft leaves its subschema in the draft around it.
+            fn registry_for<'s>(&'s self, schema: &'s Value) -> Option<Cow<'s, Registry<'s>>> {
+                let registry = match &self.custom_meta_schemas {
+                    CustomMetaSchemas::Decided(registry) => return registry.map(Cow::Borrowed),
+                    CustomMetaSchemas::EmbeddedOrRegistry(registry) => Some(*registry),
+                    _ => None,
+                };
+                if !SchemaScan::of(schema).has_nested_custom_schema_keyword {
+                    return registry.map(Cow::Borrowed);
+                }
+                let (retriever, base_uri) = match &self.custom_meta_schemas {
+                    CustomMetaSchemas::EmbeddedOrRetrieved {
+                        retriever,
+                        base_uri,
+                    } => (Some(retriever), base_uri.as_deref()),
+                    _ => (None, None),
+                };
+                let base_uri = base_uri.unwrap_or(DEFAULT_BASE_URI);
+                let draft = self.meta_draft();
+                let resource = draft.create_resource_ref(schema);
+                let mut builder = match registry {
+                    Some(registry) => registry.add(base_uri, resource),
+                    None => Registry::new().add(base_uri, resource),
+                }
+                .ok()?
+                .draft(draft);
+                if let Some(retriever) = retriever {
+                    builder = builder.retriever(Arc::clone(retriever));
+                }
+                let declared = nested_drafts::custom_meta_schemas::<SerdeJson>(&schema);
+                builder.prepare_drafts(declared).ok().map(Cow::Owned)
             }
 
             #[cfg(all(not(feature = "macros"), not(target_family = "wasm")))]
@@ -2086,11 +2144,16 @@ pub mod meta {
             /// Validate `schema` against the meta-schema, returning `true` if valid.
             #[must_use]
             pub fn is_valid(&self, schema: &Value) -> bool {
-                self.accepts_as_single_draft(schema)
-                    || match self.split(schema) {
-                        None => self.is_valid_as_written(schema),
-                        Some(split) => self.validate_split(schema, &split).is_ok(),
-                    }
+                if self.accepts_as_single_draft(schema) {
+                    return true;
+                }
+                let registry = self.registry_for(schema);
+                match self.split(schema, registry.as_deref()) {
+                    None => self.is_valid_as_written(schema),
+                    Some(split) => self
+                        .validate_split(schema, &split, registry.as_deref())
+                        .is_ok(),
+                }
             }
 
             /// Validate `schema` against the meta-schema, returning the first error if any.
@@ -2102,9 +2165,10 @@ pub mod meta {
                 if self.accepts_as_single_draft(schema) {
                     return Ok(());
                 }
-                match self.split(schema) {
+                let registry = self.registry_for(schema);
+                match self.split(schema, registry.as_deref()) {
                     None => self.validate_as_written(schema),
-                    Some(split) => self.validate_split(schema, &split),
+                    Some(split) => self.validate_split(schema, &split, registry.as_deref()),
                 }
             }
 
@@ -2114,7 +2178,8 @@ pub mod meta {
                 if self.accepts_as_single_draft(schema) {
                     return ErrorIterator::from_iterator(iter::empty());
                 }
-                let Some(split) = self.split(schema) else {
+                let registry = self.registry_for(schema);
+                let Some(split) = self.split(schema, registry.as_deref()) else {
                     return self.iter_errors_as_written(schema);
                 };
                 let mut errors = Vec::new();
@@ -2126,8 +2191,7 @@ pub mod meta {
                 }
                 for nested in &split.nested {
                     errors.extend(
-                        validator_for_draft(nested.draft)
-                            .with_registry(self.registry)
+                        nested_validator(nested.draft, registry.as_deref())
                             .iter_errors(nested.contents)
                             .map(|error| {
                                 error.to_owned().with_instance_path_prefix(&nested.location)
@@ -2144,7 +2208,8 @@ pub mod meta {
             #[must_use]
             pub fn evaluate(&self, schema: &Value) -> Evaluation {
                 let validator = self.as_ref();
-                let Some(split) = self.split(schema) else {
+                let registry = self.registry_for(schema);
+                let Some(split) = self.split(schema, registry.as_deref()) else {
                     return validator.evaluate(schema);
                 };
                 let mut enclosing = validator.evaluate(&split.enclosing);
@@ -2152,8 +2217,7 @@ pub mod meta {
                     enclosing = validator.evaluate(schema);
                 }
                 enclosing.with_parts(split.nested.into_iter().map(|nested| {
-                    let evaluation = validator_for_draft(nested.draft)
-                        .with_registry(self.registry)
+                    let evaluation = nested_validator(nested.draft, registry.as_deref())
                         .evaluate(nested.contents);
                     (nested.location, evaluation)
                 }))
@@ -2163,11 +2227,11 @@ pub mod meta {
                 &self,
                 schema: &Value,
                 split: &SplitSchema<'_>,
+                registry: Option<&Registry<'_>>,
             ) -> Result<(), ValidationError<'static>> {
                 self.validate_enclosing(schema, split)?;
                 for nested in &split.nested {
-                    validator_for_draft(nested.draft)
-                        .with_registry(self.registry)
+                    nested_validator(nested.draft, registry)
                         .validate(nested.contents)
                         .map_err(|error| {
                             error.to_owned().with_instance_path_prefix(&nested.location)
@@ -2195,7 +2259,11 @@ pub mod meta {
             #[cfg_attr(target_family = "wasm", allow(unused_variables))]
             fn accepts_as_single_draft(&self, schema: &Value) -> bool {
                 // A custom meta-schema in the registry may build on another draft
-                if self.registry.is_some() && SchemaScan::of(schema).has_nested_schema_keyword {
+                let has_registry = matches!(
+                    self.custom_meta_schemas,
+                    CustomMetaSchemas::Decided(Some(_)) | CustomMetaSchemas::EmbeddedOrRegistry(_)
+                );
+                if has_registry && SchemaScan::of(schema).has_nested_schema_keyword {
                     return false;
                 }
                 match &self.inner {
@@ -2209,13 +2277,21 @@ pub mod meta {
                 }
             }
 
-            fn split<'i>(&self, schema: &'i Value) -> Option<SplitSchema<'i>> {
-                let draft = match &self.inner {
+            fn split<'i>(
+                &self,
+                schema: &'i Value,
+                registry: Option<&Registry<'_>>,
+            ) -> Option<SplitSchema<'i>> {
+                split_by_draft(self.meta_draft(), schema, registry)
+            }
+
+            /// The draft of the meta-schema.
+            fn meta_draft(&self) -> Draft {
+                match &self.inner {
                     #[cfg(all(feature = "macros", not(target_family = "wasm")))]
                     MetaValidatorInner::Generated { draft, .. } => *draft,
                     _ => self.as_ref().draft(),
-                };
-                split_by_draft(draft, schema, self.registry)
+                }
             }
 
             fn is_valid_as_written(&self, schema: &Value) -> bool {
@@ -2244,6 +2320,15 @@ pub mod meta {
                     _ => self.as_ref().iter_errors(schema),
                 }
             }
+        }
+
+        fn nested_validator<'r>(
+            draft: Draft,
+            registry: Option<&'r Registry<'r>>,
+        ) -> MetaValidator<'r> {
+            let mut validator = validator_for_draft(draft);
+            validator.custom_meta_schemas = CustomMetaSchemas::Decided(registry);
+            validator
         }
 
         impl AsRef<Validator> for MetaValidator<'_> {
@@ -2597,7 +2682,7 @@ pub mod meta {
     ///
     /// Panics if a bundled meta-schema fails to build.
     pub fn validate_for<F: Json>(schema: F::Node<'_>) -> Result<(), ValidationError<'_>> {
-        validate_for_with_retriever::<F>(schema, DefaultRetriever)
+        validate_from::<F>(schema, DefaultRetriever, false)
     }
 
     /// [`validate_for`] with a retriever for the meta-schemas outside the bundled drafts.
@@ -2606,26 +2691,73 @@ pub mod meta {
         schema: F::Node<'_>,
         retriever: impl Retrieve + 'static,
     ) -> Result<(), ValidationError<'_>> {
-        let cache = meta_cache::<F>();
-        let draft = cache.draft_of(&schema);
-        if draft == Draft::Unknown {
-            let uri = cache.custom_meta_schema_uri(&schema);
-            let retriever: Arc<dyn Retrieve> = Arc::new(retriever);
-            let validator = fetched_meta_validator::<F>(&uri, &retriever)?;
-            if !nested_drafts::present::<F>(&schema, validator.draft()) {
-                return validator.validate(schema);
-            }
-            return MetaValidator::owned(fetched_meta_validator(&uri, &retriever)?)
-                .validate(&schema.to_value())
-                .map_err(ValidationError::to_owned);
-        }
-        if cache.single_draft_validator(draft).is_valid(schema.clone()) {
+        validate_from::<F>(schema, retriever, true)
+    }
+
+    fn validate_from<F: Json>(
+        schema: F::Node<'_>,
+        retriever: impl Retrieve + 'static,
+        retrieves_for_subschemas: bool,
+    ) -> Result<(), ValidationError<'_>> {
+        if accepts_as_single_draft::<F>(&schema) {
             return Ok(());
         }
-        if !nested_drafts::present::<F>(&schema, draft) {
-            return cache.validator(draft).validate(schema);
+        match checker_for::<F>(&schema, retriever, retrieves_for_subschemas)? {
+            Checker::OfDraft(validator) => validator.validate(schema),
+            Checker::Custom(validator) => validator.validate(schema),
+            Checker::BySubschema(validator) => validator
+                .validate(&schema.to_value())
+                .map_err(ValidationError::to_owned),
         }
-        validate(&schema.to_value()).map_err(ValidationError::to_owned)
+    }
+
+    fn accepts_as_single_draft<F: Json>(schema: &F::Node<'_>) -> bool {
+        let cache = meta_cache::<F>();
+        let draft = cache.draft_of(schema);
+        draft != Draft::Unknown && cache.single_draft_validator(draft).is_valid(schema.clone())
+    }
+
+    /// Checks a schema held as `F`.
+    enum Checker<F: Json> {
+        OfDraft(&'static Validator<F>),
+        Custom(Box<Validator<F>>),
+        /// Checks each subschema by its own `$schema`, on the schema converted to a [`Value`].
+        BySubschema(MetaValidator<'static>),
+    }
+
+    /// With `retrieves_for_subschemas`, a schema in a bundled draft has the custom meta-schemas of
+    /// its subschemas retrieved too.
+    fn checker_for<F: Json>(
+        schema: &F::Node<'_>,
+        retriever: impl Retrieve + 'static,
+        retrieves_for_subschemas: bool,
+    ) -> Result<Checker<F>, ValidationError<'static>> {
+        let cache = meta_cache::<F>();
+        let draft = cache.draft_of(schema);
+        if draft != Draft::Unknown {
+            let names_custom = nested_drafts::named::<F>(schema, draft, None);
+            return Ok(if names_custom && retrieves_for_subschemas {
+                Checker::BySubschema(
+                    validator_for_draft(draft).with_retriever(Arc::new(retriever), None),
+                )
+            } else if nested_drafts::present::<F>(schema, draft)
+                || (names_custom && nested_drafts::has_identifier::<F>(schema))
+            {
+                Checker::BySubschema(validator_for_draft(draft))
+            } else {
+                Checker::OfDraft(cache.validator(draft))
+            });
+        }
+        let uri = cache.custom_meta_schema_uri(schema);
+        let retriever = embedded_or_retrieved::<F>(schema, None, Arc::new(retriever))?;
+        let validator = fetched_meta_validator::<F>(&uri, None, &retriever)?;
+        if !nested_drafts::named::<F>(schema, validator.draft(), Some(&uri)) {
+            return Ok(Checker::Custom(Box::new(validator)));
+        }
+        let validator = fetched_meta_validator(&uri, None, &retriever)?;
+        Ok(Checker::BySubschema(
+            MetaValidator::owned(validator).with_retriever(retriever, None),
+        ))
     }
 
     /// Check a schema document held in a custom JSON representation against its meta-schema.
@@ -2639,7 +2771,7 @@ pub mod meta {
     ///
     /// Panics if a bundled meta-schema fails to build.
     pub fn is_valid_for<F: Json>(schema: F::Node<'_>) -> Result<bool, ValidationError<'static>> {
-        is_valid_for_with_retriever::<F>(schema, DefaultRetriever)
+        is_valid_from::<F>(schema, DefaultRetriever, false)
     }
 
     /// [`is_valid_for`] with a retriever for the meta-schemas outside the bundled drafts.
@@ -2648,51 +2780,116 @@ pub mod meta {
         schema: F::Node<'_>,
         retriever: impl Retrieve + 'static,
     ) -> Result<bool, ValidationError<'static>> {
-        let cache = meta_cache::<F>();
-        let draft = cache.draft_of(&schema);
-        if draft == Draft::Unknown {
-            let uri = cache.custom_meta_schema_uri(&schema);
-            let retriever: Arc<dyn Retrieve> = Arc::new(retriever);
-            let validator = fetched_meta_validator::<F>(&uri, &retriever)?;
-            if !nested_drafts::present::<F>(&schema, validator.draft()) {
-                return Ok(validator.is_valid(schema));
-            }
-            return Ok(
-                MetaValidator::owned(fetched_meta_validator(&uri, &retriever)?)
-                    .is_valid(&schema.to_value()),
-            );
-        }
-        if cache.single_draft_validator(draft).is_valid(schema.clone()) {
+        is_valid_from::<F>(schema, retriever, true)
+    }
+
+    /// [`validate_from`] without the error.
+    fn is_valid_from<F: Json>(
+        schema: F::Node<'_>,
+        retriever: impl Retrieve + 'static,
+        retrieves_for_subschemas: bool,
+    ) -> Result<bool, ValidationError<'static>> {
+        if accepts_as_single_draft::<F>(&schema) {
             return Ok(true);
         }
-        if !nested_drafts::present::<F>(&schema, draft) {
-            return Ok(cache.validator(draft).is_valid(schema));
+        let checker = checker_for::<F>(&schema, retriever, retrieves_for_subschemas)?;
+        Ok(match checker {
+            Checker::OfDraft(validator) => validator.is_valid(schema),
+            Checker::Custom(validator) => validator.is_valid(schema),
+            Checker::BySubschema(validator) => validator.is_valid(&schema.to_value()),
+        })
+    }
+
+    /// Finds what is embedded in `schema`, and asks `retriever` for the rest.
+    struct EmbeddedOrRetrieved {
+        schema: Value,
+        base_uri: Uri<String>,
+        retriever: Arc<dyn Retrieve>,
+    }
+
+    // A retriever is `Send + Sync` on every other target
+    #[cfg_attr(target_family = "wasm", allow(clippy::arc_with_non_send_sync))]
+    fn embedded_or_retrieved<F: Json>(
+        schema: &F::Node<'_>,
+        base_uri: Option<&str>,
+        retriever: Arc<dyn Retrieve>,
+    ) -> Result<Arc<dyn Retrieve>, referencing::Error> {
+        if !nested_drafts::has_identifier::<F>(schema) {
+            return Ok(retriever);
         }
-        let schema = schema.to_value();
-        Ok(validator_for(&schema)?.is_valid(&schema))
+        Ok(Arc::new(EmbeddedOrRetrieved {
+            schema: schema.to_value().into_owned(),
+            base_uri: referencing::uri::from_str(base_uri.unwrap_or(DEFAULT_BASE_URI))?,
+            retriever,
+        }))
+    }
+
+    impl Retrieve for EmbeddedOrRetrieved {
+        fn retrieve(
+            &self,
+            uri: &Uri<String>,
+        ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+            let Some(embedded) = Registry::embedded_resource(&self.schema, &self.base_uri, uri)
+            else {
+                return self.retriever.retrieve(uri);
+            };
+            let mut embedded = embedded.clone();
+            if let Some(keywords) = embedded.as_object_mut() {
+                // `uri` already includes the identifier
+                keywords.retain(|keyword, _| !matches!(keyword.as_str(), "$id" | "id"));
+            }
+            Ok(embedded)
+        }
     }
 
     /// Meta-schemas outside the bundled drafts are resolved through the `$schema` chain.
     fn fetched_meta_validator<F: Json>(
         uri: &str,
+        registry: Option<&Registry<'_>>,
         retriever: &Arc<dyn Retrieve>,
     ) -> Result<Validator<F>, ValidationError<'static>> {
-        let (custom_meta_schema, resolved_draft) = resolve_meta_schema_chain(uri, &**retriever)?;
-        let mut options = custom_meta_schema_options::<F>(uri, resolved_draft);
-        options.retriever = Arc::clone(retriever);
-        options.build(&custom_meta_schema)
+        let builder = match registry {
+            Some(registry) => registry.extend(iter::empty::<(&str, Value)>())?,
+            None => Registry::new(),
+        };
+        let registry = builder
+            .retriever(Arc::clone(retriever))
+            .reference(meta_schema_document(uri)?)
+            .prepare()
+            .map_err(|error| match why_not_retrieved(&error, retriever) {
+                Some(reason) => reason,
+                None => error,
+            })?;
+        custom_meta_validator(uri, &registry)
     }
 
-    /// Options for the meta-schema at `uri`, which its relative references resolve against.
-    fn custom_meta_schema_options<'i, F: Json>(
+    /// The error of `retriever` for the meta-schema that `error` reports as unknown.
+    fn why_not_retrieved(
+        error: &referencing::Error,
+        retriever: &Arc<dyn Retrieve>,
+    ) -> Option<referencing::Error> {
+        let referencing::Error::UnknownSpecification { specification } = error else {
+            return None;
+        };
+        let reason = retriever
+            .retrieve(&meta_schema_document(specification).ok()?)
+            .err()?;
+        Some(referencing::Error::unretrievable(specification, reason))
+    }
+
+    /// The validator of the meta-schema at `uri`, which `registry` holds or is part of a draft.
+    fn custom_meta_validator<F: Json>(
         uri: &str,
-        draft: Draft,
-    ) -> ValidationOptions<'i, Arc<dyn Retrieve>, F> {
-        let document = uri.split_once('#').map_or(uri, |(document, _)| document);
+        registry: &Registry<'_>,
+    ) -> Result<Validator<F>, ValidationError<'static>> {
+        let (meta_schema, draft) = resolve_meta_schema(uri, registry)?;
         crate::options_for::<F>()
             .with_draft(draft)
-            .with_base_uri(document)
+            // Relative references in the meta-schema resolve against it
+            .with_base_uri(document_uri(uri))
             .without_schema_validation()
+            .with_registry(registry)
+            .build(&meta_schema)
     }
 
     /// A `Validator<F>` only accepts nodes of the representation it was built for, so meta-schema
@@ -2788,12 +2985,61 @@ pub mod meta {
             Draft,
         };
         use ahash::AHashSet;
+        use std::collections::BTreeSet;
 
         /// Whether a subschema of `schema` names a bundled draft other than `draft`.
+        pub(crate) fn present<F: Json>(schema: &F::Node<'_>, draft: Draft) -> bool {
+            any_meta_schema::<F>(schema, |uri| {
+                let named = Draft::from_schema_uri(uri);
+                named != draft && named != Draft::Unknown
+            })
+        }
+
+        /// Whether a subschema of `schema` names a meta-schema other than that of `draft` and
+        /// `custom`, the `$schema` of `schema` itself.
+        pub(crate) fn named<F: Json>(
+            schema: &F::Node<'_>,
+            draft: Draft,
+            custom: Option<&str>,
+        ) -> bool {
+            any_meta_schema::<F>(schema, |uri| {
+                custom != Some(uri) && Draft::from_schema_uri(uri) != draft
+            })
+        }
+
+        /// Whether a subschema of `schema` has an identifier.
+        pub(crate) fn has_identifier<F: Json>(schema: &F::Node<'_>) -> bool {
+            any_subschema::<F>(schema, |keyword, _| matches!(keyword, "$id" | "id"))
+        }
+
+        /// The custom meta-schemas that the subschemas of `schema` name.
+        pub(crate) fn custom_meta_schemas<F: Json>(schema: &F::Node<'_>) -> BTreeSet<String> {
+            let mut uris = BTreeSet::new();
+            any_meta_schema::<F>(schema, |uri| {
+                if Draft::from_schema_uri(uri) == Draft::Unknown && !uris.contains(uri) {
+                    uris.insert(uri.to_owned());
+                }
+                false
+            });
+            uris
+        }
+
+        /// Whether `matches` accepts the `$schema` of a subschema of `schema`.
+        fn any_meta_schema<F: Json>(
+            schema: &F::Node<'_>,
+            mut matches: impl FnMut(&str) -> bool,
+        ) -> bool {
+            any_subschema::<F>(schema, |keyword, uri| keyword == "$schema" && matches(uri))
+        }
+
+        /// Whether `matches` accepts a keyword of a subschema of `schema` and its value, a string.
         ///
         /// Covers the keywords of every draft and reads no other values, which a representation
         /// may be unable to give a JSON form.
-        pub(crate) fn present<F: Json>(schema: &F::Node<'_>, draft: Draft) -> bool {
+        fn any_subschema<F: Json>(
+            schema: &F::Node<'_>,
+            mut matches: impl FnMut(&str, &str) -> bool,
+        ) -> bool {
             let Some(root) = schema.as_object() else {
                 return false;
             };
@@ -2811,13 +3057,15 @@ pub mod meta {
                 {
                     continue;
                 }
-                let other_draft = object
+                // An identifier or `$schema`
+                let matched = object
                     .members()
-                    .find(|(name, _)| name.as_ref() == "$schema")
-                    .and_then(|(_, uri)| uri.as_string())
-                    .map(|uri| Draft::from_schema_uri(&uri))
-                    .is_some_and(|named| named != draft && named != Draft::Unknown);
-                if other_draft {
+                    .filter(|(name, _)| matches!(name.as_ref(), "$schema" | "$id" | "id"))
+                    .any(|(name, uri)| {
+                        uri.as_string()
+                            .is_some_and(|uri| matches(name.as_ref(), &uri))
+                    });
+                if matched {
                     return true;
                 }
                 add_subschemas::<F>(&object, &mut subschemas);
@@ -2898,47 +3146,60 @@ pub mod meta {
         schema: &Value,
         registry: Option<&'a Registry<'a>>,
     ) -> Result<MetaValidator<'a>, ValidationError<'static>> {
-        let draft = Draft::default().detect(schema);
-
-        // For custom meta-schemas (Draft::Unknown), attempt to resolve the meta-schema
-        if draft == Draft::Unknown {
-            if let Some(meta_schema_uri) = schema
-                .as_object()
-                .and_then(|obj| obj.get("$schema"))
-                .and_then(|s| s.as_str())
-            {
-                // A registry, when given, is the only source of the meta-schema
-                if let Some(registry) = registry {
-                    let (custom_meta_schema, resolved_draft) =
-                        resolve_meta_schema_with_registry(meta_schema_uri, registry)?;
-                    let validator =
-                        custom_meta_schema_options::<SerdeJson>(meta_schema_uri, resolved_draft)
-                            .with_registry(registry)
-                            .build(&custom_meta_schema)?;
-                    return Ok(MetaValidator::owned(validator).with_registry(Some(registry)));
-                }
-
-                let retriever: Arc<dyn Retrieve> = Arc::new(DefaultRetriever);
-                return fetched_meta_validator(meta_schema_uri, &retriever)
-                    .map(MetaValidator::owned);
+        let own_draft = Draft::default().detect(schema);
+        let Some(registry) = registry else {
+            return match own_draft {
+                Draft::Unknown => validator_for_with_retriever(schema, &default_retriever(), None),
+                draft => Ok(validator_for_draft(draft)),
+            };
+        };
+        // Nothing is retrieved when there is a registry
+        let validator = match custom_meta_schema_uri(schema) {
+            Some(uri) => {
+                let document = meta_schema_document(uri)?;
+                let embedded = embedded_or_retrieved::<SerdeJson>(
+                    &schema,
+                    None,
+                    Arc::new(referencing::DefaultRetriever),
+                )?;
+                let is_embedded = !registry.contains_resource(document.as_str())
+                    && embedded.retrieve(&document).is_ok();
+                MetaValidator::owned(if is_embedded {
+                    fetched_meta_validator(uri, Some(registry), &embedded)?
+                } else {
+                    custom_meta_validator(uri, registry)?
+                })
             }
-        }
-
-        Ok(validator_for_draft(draft).with_registry(registry))
+            None => validator_for_draft(own_draft),
+        };
+        Ok(validator.with_registry(registry))
     }
 
     /// [`validator_for`] with a retriever for the meta-schemas outside the bundled drafts.
     pub(crate) fn validator_for_with_retriever(
         schema: &Value,
         retriever: &Arc<dyn Retrieve>,
+        base_uri: Option<&str>,
     ) -> Result<MetaValidator<'static>, ValidationError<'static>> {
-        let draft = Draft::default().detect(schema);
-        if draft == Draft::Unknown {
-            if let Some(uri) = schema.get("$schema").and_then(Value::as_str) {
-                return fetched_meta_validator(uri, retriever).map(MetaValidator::owned);
+        let validator = match custom_meta_schema_uri(schema) {
+            Some(uri) => {
+                let retriever =
+                    embedded_or_retrieved::<SerdeJson>(&schema, base_uri, Arc::clone(retriever))?;
+                MetaValidator::owned(fetched_meta_validator(uri, None, &retriever)?)
             }
-        }
-        Ok(validator_for_draft(draft))
+            None => validator_for_draft(Draft::default().detect(schema)),
+        };
+        Ok(validator.with_retriever(Arc::clone(retriever), base_uri.map(str::to_owned)))
+    }
+
+    fn default_retriever() -> Arc<dyn Retrieve> {
+        Arc::new(DefaultRetriever)
+    }
+
+    /// The `$schema` of `schema` when it is not the meta-schema of a draft.
+    fn custom_meta_schema_uri(schema: &Value) -> Option<&str> {
+        let uri = schema.get("$schema")?.as_str()?;
+        (Draft::from_schema_uri(uri) == Draft::Unknown).then_some(uri)
     }
 
     /// The draft that a schema whose `$schema` is `uri` follows. Only `registry` can tell it for a
@@ -2950,91 +3211,48 @@ pub mod meta {
     ) -> Result<Draft, referencing::Error> {
         match Draft::from_schema_uri(uri) {
             Draft::Unknown => registry
-                .and_then(|registry| draft_in_registry(uri, registry))
+                .and_then(|registry| registry.meta_schema_draft(uri).ok()?)
                 .ok_or_else(|| referencing::Error::unknown_specification(uri)),
             draft => Ok(draft),
         }
     }
 
-    /// The draft that the meta-schema at `uri` builds on, if `registry` has all it needs to tell.
-    pub(crate) fn draft_in_registry(uri: &str, registry: &Registry<'_>) -> Option<Draft> {
-        walk_meta_schema_chain(uri, |uri| {
-            let resolver = registry.resolver(referencing::uri::from_str(uri)?);
-            Ok(resolver.lookup("")?.contents().clone())
-        })
-        .ok()
+    fn document_uri(uri: &str) -> &str {
+        uri.split_once('#').map_or(uri, |(document, _)| document)
     }
 
-    fn resolve_meta_schema_with_registry(
+    fn meta_schema_document(uri: &str) -> Result<Uri<String>, referencing::Error> {
+        referencing::uri::from_str(document_uri(uri))
+    }
+
+    /// The meta-schema at `uri` with the draft it builds on.
+    fn resolve_meta_schema(
         uri: &str,
         registry: &Registry<'_>,
-    ) -> Result<(Value, Draft), ValidationError<'static>> {
-        let first_uri = referencing::uri::from_str(uri.trim_end_matches('#'))?;
-        let named_by_id = registry.is_named_by_id(&first_uri);
-        let resolver = registry.resolver(first_uri);
-        let (contents, _, draft) = resolver.lookup("")?.into_inner();
-        let mut first_meta_schema = contents.clone();
+    ) -> Result<(Value, Draft), referencing::Error> {
+        let document = meta_schema_document(uri)?;
+        let named_by_id = registry.is_named_by_id(&document);
+        let lookup = |registry: &Registry<'_>| {
+            let resolver = registry.resolver(document.clone());
+            let (contents, _, draft) = resolver.lookup("")?.into_inner();
+            Ok::<_, referencing::Error>((contents.clone(), draft))
+        };
+        // The registry need not hold what makes up a draft
+        let (mut meta_schema, draft) =
+            lookup(registry).or_else(|error| lookup(&SPECIFICATIONS).map_err(|_| error))?;
         if named_by_id {
             // The copy is built under `uri`, which already includes the `$id`
-            if let Some(keywords) = first_meta_schema.as_object_mut() {
+            if let Some(keywords) = meta_schema.as_object_mut() {
                 keywords.remove(draft.id_keyword());
             }
         }
-
-        let draft = walk_meta_schema_chain(uri, |current_uri| {
-            let resolver = registry.resolver(referencing::uri::from_str(current_uri)?);
-            let resolved = resolver.lookup("")?;
-            Ok(resolved.contents().clone())
-        })?;
-
-        Ok((first_meta_schema, draft))
-    }
-
-    fn resolve_meta_schema_chain(
-        uri: &str,
-        retriever: &dyn Retrieve,
-    ) -> Result<(Value, Draft), ValidationError<'static>> {
-        let first_meta_uri = referencing::uri::from_str(uri)?;
-        let first_meta_schema = retriever
-            .retrieve(&first_meta_uri)
-            .map_err(|e| referencing::Error::unretrievable(uri, e))?;
-
-        let draft = walk_meta_schema_chain(uri, |current_uri| {
-            let meta_uri = referencing::uri::from_str(current_uri)?;
-            retriever
-                .retrieve(&meta_uri)
-                .map_err(|e| referencing::Error::unretrievable(current_uri, e))
-        })?;
-
-        Ok((first_meta_schema, draft))
-    }
-
-    pub(crate) fn walk_meta_schema_chain(
-        start_uri: &str,
-        mut fetch: impl FnMut(&str) -> Result<Value, referencing::Error>,
-    ) -> Result<Draft, referencing::Error> {
-        let mut visited = AHashSet::new();
-        let mut current_uri = start_uri.trim_end_matches('#').to_string();
-
-        loop {
-            if !visited.insert(current_uri.clone()) {
-                return Err(referencing::Error::circular_metaschema(current_uri));
-            }
-
-            let meta_schema = fetch(&current_uri)?;
-            let draft = Draft::default().detect(&meta_schema);
-
-            if draft != Draft::Unknown {
-                return Ok(draft);
-            }
-
-            current_uri = meta_schema
-                .get("$schema")
-                .and_then(|s| s.as_str())
-                .expect("`$schema` must exist when draft is Unknown")
-                .trim_end_matches('#')
-                .to_string();
-        }
+        let draft = match draft {
+            Draft::Unknown => registry
+                .meta_schema_draft(uri)?
+                .ok_or_else(|| referencing::Error::unknown_specification(uri))?,
+            draft => draft,
+        };
+        Ok((meta_schema, draft))
     }
 }
 
@@ -7052,6 +7270,13 @@ mod tests {
     #[test_case(&json!({"$schema": NO_VALIDATION, "properties": {"a": {"$id": "https://example.com/r", "allOf": [{"minimum": 5}]}}}), true ; "resource under custom inline")]
     #[test_case(&json!({"$schema": NO_VALIDATION, "properties": {"a": {"$ref": "https://example.com/r"}}, "$defs": {"r": {"$id": "https://example.com/r", "allOf": [{"minimum": 5}]}}}), true ; "resource under custom through ref")]
     #[test_case(&json!({"properties": {"a": {"$ref": "https://example.com/r"}}, "$defs": {"x": {"$schema": NO_VALIDATION, "allOf": [{"$id": "https://example.com/r", "minimum": 5}]}}}), true ; "resource below custom through ref")]
+    #[test_case(&json!({"properties": {"a": {"$ref": "#/$defs/x/y"}}, "$defs": {"x": {"$schema": NO_VALIDATION, "y": {"allOf": [{"minimum": 5}]}}}}), true ; "unknown keyword under custom through ref")]
+    #[test_case(&json!({"properties": {"a": {"$ref": "#/x/a/allOf/0"}}, "x": {"a": {"$schema": NO_VALIDATION, "allOf": [{"minimum": 5}]}}}), true ; "custom child through ref under an unknown keyword")]
+    #[test_case(&json!({"$schema": NO_VALIDATION, "properties": {"a": {"$ref": "#/$defs/x/y"}}, "$defs": {"x": {"$schema": DRAFT202012, "y": {"minimum": 5}}}}), false ; "unknown keyword under standard under custom through ref")]
+    #[test_case(&json!({"$schema": NO_VALIDATION, "properties": {"a": {"$ref": "#/$defs/x/y"}}, "$defs": {"x": {"$id": "https://example.com/r", "y": {"minimum": 5}}}}), true ; "unknown keyword of a resource under custom through ref")]
+    #[test_case(&json!({"properties": {"a": {"$ref": "https://example.com/r#/y"}}, "$defs": {"x": {"$schema": NO_VALIDATION, "allOf": [{"$id": "https://example.com/r", "y": {"minimum": 5}}]}}}), true ; "unknown keyword of a resource below custom through ref")]
+    #[test_case(&json!({"properties": {"a": {"$ref": "#/x/a/allOf/0"}}, "x": {"a": {"$schema": "https://json-schema.org/draft/2020-12/meta/applicator", "allOf": [{"minimum": 5}]}}}), true ; "child of a part of a draft through ref under an unknown keyword")]
+    #[test_case(&json!({"properties": {"a": {"allOf": [{"$ref": "#/x/a/allOf/0/allOf/0"}, {"$ref": "#/x/a/allOf/0"}]}}, "x": {"a": {"$schema": NO_VALIDATION, "allOf": [{"allOf": [{"minimum": 5}, {"minimum": 6}]}]}}}), true ; "child and grandchild of custom through ref under an unknown keyword")]
     fn nested_schema_vocabularies_through_ref(schema: &Value, expected: bool) {
         let registry = no_validation_registry(None);
         let validator = crate::options()
@@ -9529,6 +9754,218 @@ mod tests {
         assert!(!options().is_valid(&json!({"$schema": uri, "description": "text"})));
     }
 
+    #[test_case("https://example.com/draft7#"; "with an empty fragment")]
+    #[test_case("https://json-schema.org/draft/2020-12/meta/validation"; "part of a draft")]
+    #[test_case("https://example.com/built-on-part"; "through a part of a draft")]
+    fn meta_schema_check_requests_only_custom_meta_schemas(meta_schema: &str) {
+        let schema = json!({"$schema": meta_schema, "minimum": 1});
+        let validator = crate::options()
+            .with_retriever(CustomMetaSchemaRetriever)
+            .meta_validator_for(&schema)
+            .expect("Should find the meta-schema");
+        let registry = Registry::new()
+            .retriever(CustomMetaSchemaRetriever)
+            .add("https://example.com/schema", &schema)
+            .expect("Should accept the schema")
+            .prepare()
+            .expect("Should create registry");
+
+        assert!(validator.is_valid(&schema));
+        assert!(crate::meta::is_valid_for_with_retriever::<SerdeJson>(
+            &schema,
+            CustomMetaSchemaRetriever
+        )
+        .expect("Should find the meta-schema"));
+        assert!(crate::meta::options()
+            .with_registry(&registry)
+            .is_valid(&schema));
+    }
+
+    #[test]
+    fn meta_schema_check_finds_a_part_of_a_draft_absent_from_the_registry() {
+        let registry = Registry::new().prepare().expect("Should create registry");
+        let options = crate::meta::options().with_registry(&registry);
+        let schema = |minimum: Value| {
+            json!({
+                "$schema": "https://json-schema.org/draft/2020-12/meta/validation",
+                "minimum": minimum
+            })
+        };
+
+        assert!(options.validate(&schema(json!(1))).is_ok());
+        assert!(options.validate(&schema(json!("1"))).is_err());
+    }
+
+    #[test_case(None, DRAFT202012, &json!({}); "directly")]
+    #[test_case(None, DRAFT202012, &json!({"$schema": DRAFT7}); "inside a subschema of another draft")]
+    #[test_case(None, "https://example.com/draft7", &json!({}); "under a custom meta-schema")]
+    #[test_case(None, "https://example.com/draft7", &json!({"$id": "https://example.com/nested"}); "beside an identifier under a custom meta-schema")]
+    #[test_case(Some(Draft::Draft7), DRAFT7, &json!({}); "with a chosen draft")]
+    #[test_case(None, DRAFT202012, &json!({"items": {"$schema": "https://example.com/missing"}}); "beside a missing meta-schema")]
+    #[test_case(None, DRAFT202012, &json!({"items": {"$schema": "https://example.com/built-on-missing"}}); "beside a meta-schema built on a missing one")]
+    #[test_case(None, DRAFT202012, &json!({"items": {"$schema": "https://example.com/missing-reference"}}); "beside a meta-schema with a missing reference")]
+    #[test_case(None, DRAFT202012, &json!({"items": {"$schema": "https://example.com/itself"}}); "beside a circular meta-schema")]
+    #[test_case(None, DRAFT202012, &json!({"items": {"$schema": "not a uri"}}); "beside an invalid uri")]
+    fn meta_schema_check_retrieves_the_custom_meta_schema_of_a_subschema(
+        draft: Option<Draft>,
+        root: &str,
+        enclosing: &Value,
+    ) {
+        let mut options = crate::options().with_retriever(CustomMetaSchemaRetriever);
+        if let Some(draft) = draft {
+            options = options.with_draft(draft);
+        }
+        let schema = |subschema: Value| {
+            let mut enclosing = enclosing.clone();
+            enclosing["properties"] = json!({"a": subschema});
+            json!({"$schema": root, "properties": {"nested": enclosing}})
+        };
+        let meta_schema = "https://example.com/draft4";
+        let valid = schema(json!({"$schema": meta_schema, "minimum": 1, "exclusiveMinimum": true}));
+        let invalid = schema(json!({"$schema": meta_schema, "exclusiveMinimum": 1}));
+
+        let check = |schema: &Value, expected: Option<&str>| {
+            let validator = options
+                .meta_validator_for(schema)
+                .expect("Should find the meta-schema");
+            let first_error = crate::meta::validate_for_with_retriever::<SerdeJson>(
+                schema,
+                CustomMetaSchemaRetriever,
+            )
+            .err();
+            let is_valid = crate::meta::is_valid_for_with_retriever::<SerdeJson>(
+                schema,
+                CustomMetaSchemaRetriever,
+            );
+            let message = |error: Option<ValidationError<'_>>| error.map(|error| error.to_string());
+
+            assert_eq!(validator.is_valid(schema), expected.is_none());
+            assert_eq!(validator.evaluate(schema).flag().valid, expected.is_none());
+            assert_eq!(
+                message(validator.validate(schema).err()).as_deref(),
+                expected
+            );
+            assert_eq!(
+                message(validator.iter_errors(schema).next()).as_deref(),
+                expected
+            );
+            assert_eq!(message(first_error).as_deref(), expected);
+            assert_eq!(
+                is_valid.expect("Should find the meta-schema"),
+                expected.is_none()
+            );
+        };
+        check(&valid, None);
+        check(&invalid, Some("1 is not of type \"boolean\""));
+    }
+
+    #[test_case(DRAFT202012, "https://example.com/embedded", &json!(1), true; "of a subschema")]
+    #[test_case(DRAFT202012, "https://example.com/embedded", &json!("1"), false; "of an invalid subschema")]
+    #[test_case(DRAFT202012, "https://example.com/embedded-extended", &json!(1), true; "of a subschema through another embedded meta-schema")]
+    #[test_case("https://example.com/embedded", "https://example.com/embedded", &json!(1), true; "of the root")]
+    #[test_case("https://example.com/embedded", "https://example.com/embedded", &json!("1"), false; "of an invalid root")]
+    #[test_case("https://example.com/embedded-extended", "https://example.com/embedded", &json!(1), true; "of the root through another embedded meta-schema")]
+    fn meta_schema_check_finds_an_embedded_meta_schema(
+        root: &str,
+        meta_schema: &str,
+        minimum: &Value,
+        expected: bool,
+    ) {
+        let schema = json!({
+            "$schema": root,
+            "definitions": {
+                "meta": {
+                    "id": "https://example.com/embedded",
+                    "$id": "https://example.com/embedded",
+                    "$schema": DRAFT4,
+                    "allOf": [{"$ref": DRAFT4}]
+                },
+                "extended": {
+                    "id": "https://example.com/embedded-extended",
+                    "$id": "https://example.com/embedded-extended",
+                    "$schema": "https://example.com/embedded",
+                    "allOf": [{"$ref": "embedded"}]
+                },
+                // `exclusiveMinimum` is a boolean in Draft 4
+                "a": {"$schema": meta_schema, "minimum": minimum, "exclusiveMinimum": true}
+            }
+        });
+        let options = crate::options().with_retriever(CustomMetaSchemaRetriever);
+        let empty = Registry::new().prepare().expect("Should create registry");
+
+        assert_eq!(options.build(&schema).is_ok(), expected);
+        assert_eq!(
+            options
+                .meta_validator_for(&schema)
+                .expect("Should find the meta-schema")
+                .is_valid(&schema),
+            expected
+        );
+        assert_eq!(
+            crate::meta::is_valid_for_with_retriever::<SerdeJson>(
+                &schema,
+                CustomMetaSchemaRetriever
+            )
+            .expect("Should find the meta-schema"),
+            expected
+        );
+        assert_eq!(crate::meta::is_valid(&schema), expected);
+        assert_eq!(
+            crate::meta::is_valid_for::<SerdeJson>(&schema).expect("Should find the meta-schema"),
+            expected
+        );
+        assert_eq!(
+            crate::meta::options()
+                .with_registry(&empty)
+                .is_valid(&schema),
+            expected
+        );
+    }
+
+    #[test_case(DRAFT202012; "of a subschema")]
+    #[test_case("https://example.com/schemas/meta"; "of the root")]
+    fn meta_schema_check_resolves_an_embedded_identifier_against_the_base_uri(root: &str) {
+        let schema = json!({
+            "$schema": root,
+            "definitions": {
+                "meta": {"id": "meta", "$id": "meta", "$schema": DRAFT4, "$ref": DRAFT4},
+                "a": {
+                    "$schema": "https://example.com/schemas/meta",
+                    "minimum": 1,
+                    "exclusiveMinimum": true
+                }
+            }
+        });
+        let options = crate::options()
+            .with_retriever(CustomMetaSchemaRetriever)
+            .with_base_uri("https://example.com/schemas/root.json");
+
+        assert!(options.build(&schema).is_ok());
+        assert!(options
+            .meta_validator_for(&schema)
+            .expect("Should find the meta-schema")
+            .is_valid(&schema));
+    }
+
+    #[test]
+    fn meta_schema_check_reads_a_meta_schema_without_a_draft_by_that_of_the_root() {
+        let schema = json!({
+            "$schema": DRAFT4,
+            "definitions": {"a": {
+                "$schema": "https://example.com/tuple.json",
+                "minimum": 1,
+                "exclusiveMinimum": true
+            }}
+        });
+        let options = crate::options().with_retriever(CustomMetaSchemaRetriever);
+
+        assert!(options.build(&schema).is_ok());
+        assert!(options
+            .meta_validator_for(&schema)
+            .expect("Should find the meta-schema")
+            .is_valid(&schema));
+    }
+
     #[test_case(DRAFT202012, "https://example.com/meta", &json!({}); "directly")]
     #[test_case(DRAFT202012, "https://example.com/extended", &json!({}); "through another meta-schema")]
     #[test_case(DRAFT202012, "https://example.com/meta", &json!({"$schema": DRAFT7}); "inside a subschema of another draft")]
@@ -9646,6 +10083,8 @@ mod tests {
     #[test_case("https://example.com/api.json", "/paths/~1users~1{id}/schema", &json!({"id": 1}), &json!({}) ; "templated path with a local reference")]
     #[test_case("https://example.com/common.json", "/$defs/Id", &json!(1), &json!("1") ; "keyword location")]
     #[test_case("https://example.com/name.json", "", &json!("Alice"), &json!(1) ; "whole resource")]
+    #[test_case(DRAFT202012, "", &json!({"minimum": 1}), &json!({"minimum": "1"}) ; "meta-schema of a draft")]
+    #[test_case("https://json-schema.org/draft/2020-12/meta/validation", "", &json!({"minimum": 1}), &json!({"minimum": "1"}) ; "part of a draft")]
     fn build_at_retrieved_resource(uri: &str, pointer: &str, valid: &Value, invalid: &Value) {
         let validator = crate::options()
             .with_retriever(ApiRetriever)
@@ -9825,6 +10264,25 @@ mod tests {
                 "https://example.com/built-on-draft7" => {
                     Ok(json!({"$schema": "https://example.com/draft7"}))
                 }
+                "https://example.com/built-on-missing" => {
+                    Ok(json!({"$schema": "https://example.com/missing"}))
+                }
+                "https://example.com/missing-reference" => {
+                    Ok(json!({"$schema": DRAFT7, "$ref": "https://example.com/missing"}))
+                }
+                "https://example.com/itself" => {
+                    Ok(json!({"$schema": "https://example.com/itself"}))
+                }
+                "https://example.com/built-on-part" => {
+                    Ok(json!({"$schema": "https://json-schema.org/draft/2020-12/meta/validation"}))
+                }
+                "https://example.com/no-validation" => Ok(json!({
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "$vocabulary": {
+                        "https://json-schema.org/draft/2020-12/vocab/core": true,
+                        "https://json-schema.org/draft/2020-12/vocab/applicator": true
+                    }
+                })),
                 "https://example.com/tuple.json" => Ok(json!({"items": [{"type": "string"}]})),
                 "https://example.com/beside-ref.json" => Ok(json!({
                     "$ref": "#/definitions/any",
@@ -9892,6 +10350,44 @@ mod tests {
                 Ok(crate::canonical::Containment::Yes)
             ));
         }
+    }
+
+    #[test_case("built-on-draft7", &json!({"$ref": "https://example.com/tuple.json", "minItems": 5}), &json!(["a"]), true; "draft 7 keyword beside ref")]
+    #[test_case("draft4", &json!({"id": "https://example.com/nested/", "allOf": [{"$ref": "item.json"}]}), &json!(1), false; "draft 4 identifier")]
+    #[test_case("no-validation", &json!({"allOf": [{"minimum": 5}]}), &json!(1), true; "vocabularies")]
+    fn schema_object_reads_as_the_draft_of_its_custom_meta_schema(
+        meta_schema: &str,
+        schema: &Value,
+        instance: &Value,
+        expected: bool,
+    ) {
+        let uri = format!("https://example.com/{meta_schema}");
+        let mut declaring = schema.clone();
+        declaring["$schema"] = json!(uri);
+
+        let is_valid = |document: Value| {
+            let registry = Registry::new()
+                .retriever(CustomMetaSchemaRetriever)
+                .add(OPENAPI_URI, OpenApi::document(&document))
+                .expect("Should accept the document")
+                .prepare()
+                .expect("Should create registry");
+            let validator = crate::options()
+                .with_registry(&registry)
+                .build(&json!({"$ref": format!("{OPENAPI_URI}#/components/schemas/Item")}))
+                .expect("Should build validator");
+            validator.is_valid(instance)
+        };
+
+        let declared_by_schema =
+            json!({"openapi": "3.1.0", "components": {"schemas": {"Item": declaring}}});
+        let declared_by_document = json!({
+            "openapi": "3.1.0",
+            "jsonSchemaDialect": uri,
+            "components": {"schemas": {"Item": schema}}
+        });
+        assert_eq!(is_valid(declared_by_schema), expected);
+        assert_eq!(is_valid(declared_by_document), expected);
     }
 
     // The dialect builds on Draft 2020-12, so its meta-schema rejects what that draft's does.
@@ -9981,6 +10477,34 @@ mod tests {
         ] {
             assert_eq!(validator.is_valid(instance), expected);
         }
+    }
+
+    // The meta-schema has no `$schema`, so only the registry tells its draft
+    #[test_case("https://example.com/undeclared"; "directly")]
+    #[test_case("https://example.com/extended"; "through another meta-schema")]
+    fn root_reads_as_the_draft_a_registry_gives_its_meta_schema(meta_schema: &str) {
+        let registry = Registry::new()
+            .add(
+                "https://example.com/undeclared",
+                Draft::Draft7.create_resource(json!({})),
+            )
+            .expect("Should accept the meta-schema")
+            .add(
+                "https://example.com/extended",
+                json!({"$schema": "https://example.com/undeclared"}),
+            )
+            .expect("Should accept the meta-schema")
+            .prepare()
+            .expect("Should create registry");
+        let schema = json!({"$schema": meta_schema, "items": [{"type": "string"}]});
+        let validator = crate::options()
+            .with_registry(&registry)
+            .build(&schema)
+            .expect("Should build validator");
+
+        assert_eq!(validator.draft(), Draft::Draft7);
+        assert!(validator.is_valid(&json!(["a", 1])));
+        assert!(!validator.is_valid(&json!([1])));
     }
 
     #[test_case("draft4", "id"; "draft 4")]
@@ -10444,6 +10968,39 @@ mod tests {
         assert_eq!(error.as_deref(), expected);
     }
 
+    // `$vocabulary` is a keyword since Draft 2019-09, so the meta-schema requires nothing
+    #[test_case(DRAFT4, |schema| schema; "draft 4 root")]
+    #[test_case(DRAFT6, |schema| json!({"items": schema}); "draft 6 subschema")]
+    #[test_case(DRAFT7, |schema| json!({"$ref": "#/unknown", "unknown": schema}); "draft 7 behind a reference")]
+    fn vocabularies_of_a_meta_schema_before_2019_09_are_ignored(
+        draft: &str,
+        place: fn(Value) -> Value,
+    ) {
+        let registry = Registry::new()
+            .add(
+                "https://example.com/dialect",
+                json!({
+                    "$schema": draft,
+                    "$vocabulary": {
+                        "https://example.com/vocab/made-up": true,
+                        "https://json-schema.org/draft/2020-12/vocab/format-assertion": true
+                    }
+                }),
+            )
+            .expect("Should accept meta-schema")
+            .prepare()
+            .expect("Should create registry");
+
+        // An unknown `format` is an error only when the vocabulary asserts formats
+        crate::options()
+            .with_registry(&registry)
+            .build(&place(json!({
+                "$schema": "https://example.com/dialect",
+                "format": "made-up"
+            })))
+            .expect("Should build validator");
+    }
+
     #[test_case("$ref", "https://example.com/inner" ; "ref to resource")]
     #[test_case("$ref", "https://example.com/inner#/$defs/leaf" ; "ref into resource")]
     #[test_case("$dynamicRef", "https://example.com/inner" ; "dynamic ref to resource")]
@@ -10610,6 +11167,7 @@ mod tests {
     mod meta_options_tests {
         use super::*;
         use crate::Registry;
+        use test_case::test_case;
 
         #[test]
         fn test_meta_options_with_registry_valid_schema() {
@@ -10884,6 +11442,26 @@ mod tests {
             // Check it's specifically a circular error
             let err = result.unwrap_err();
             assert!(err.to_string().contains("Circular"));
+        }
+
+        #[test_case(&json!({"type": "object"}) => Err("Unknown meta-schema: 'http://example.com/meta'. Custom meta-schemas must be registered in the registry before use".to_string()); "no draft")]
+        #[test_case(&json!({"$schema": "http://json-schema.org/draft-07/schema#"}) => Ok(()); "draft in its `$schema`")]
+        fn test_meta_options_meta_schema_added_with_an_unknown_draft(
+            meta_schema: &Value,
+        ) -> Result<(), String> {
+            let registry = Registry::new()
+                .add(
+                    "http://example.com/meta",
+                    Draft::Unknown.create_resource_ref(meta_schema),
+                )
+                .expect("Should accept the meta-schema")
+                .prepare()
+                .expect("Should create registry");
+
+            crate::meta::options()
+                .with_registry(&registry)
+                .validate(&json!({"$schema": "http://example.com/meta"}))
+                .map_err(|error| error.to_string())
         }
 
         #[test]

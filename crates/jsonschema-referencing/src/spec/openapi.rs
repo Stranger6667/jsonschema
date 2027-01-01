@@ -309,20 +309,21 @@ pub(crate) fn is_dialect(uri: &str) -> bool {
         .is_some_and(|rest| rest.starts_with("3.1/dialect/") || rest.starts_with("3.2/dialect/"))
 }
 
-/// The draft of Schema Objects that declare none, from the document's `jsonSchemaDialect`.
-pub(crate) fn default_draft(document: &Value) -> Draft {
-    dialect_draft(Draft::default(), document.get("jsonSchemaDialect"))
+/// The `$schema` of Schema Objects that declare none.
+pub(crate) fn default_dialect(document: &Value) -> Option<&str> {
+    document.get("jsonSchemaDialect").and_then(Value::as_str)
 }
 
-/// The draft of a Schema Object in a document whose Schema Objects default to `default`.
-pub(crate) fn schema_draft(default: Draft, schema: &Value) -> Draft {
-    dialect_draft(default, schema.get("$schema"))
-}
-
-/// The draft a dialect URI names. A dialect of its own extends `default`.
-fn dialect_draft(default: Draft, dialect: Option<&Value>) -> Draft {
-    match dialect.and_then(Value::as_str).map(Draft::from_schema_uri) {
-        None | Some(Draft::Unknown) => default,
-        Some(known) => known,
+/// The draft of a Schema Object in a document whose Schema Objects default to `default`. `detect`
+/// tells the draft of a schema that a schema in the given draft encloses. A `$schema` that leads to
+/// no draft extends `default`.
+pub(crate) fn schema_draft(
+    default: Draft,
+    schema: &Value,
+    detect: impl FnOnce(Draft, &Value) -> Draft,
+) -> Draft {
+    match detect(default, schema) {
+        Draft::Unknown => default,
+        draft => draft,
     }
 }

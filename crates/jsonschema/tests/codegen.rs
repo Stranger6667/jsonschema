@@ -727,7 +727,7 @@ const TARGET_IN_DRAFT_4_UNDER_UNKNOWN_KEYWORD: &str = r##"{"$schema":"http://jso
 const SUBSCHEMA_WITH_META_SCHEMA: &str =
     r#"{"properties":{"a":{"$schema":"json-schema:///meta/no-validation","minimum":5}}}"#;
 const EMBEDDED_RESOURCE_WITH_META_SCHEMA: &str = r#"{"properties":{"a":{"$id":"http://example.com/a","$schema":"json-schema:///meta/no-validation","minimum":5}}}"#;
-const SUBSCHEMA_WITH_META_SCHEMA_THROUGH_REF: &str = r##"{"properties":{"inline":{"$schema":"json-schema:///meta/no-validation","allOf":[{"minimum":5}]},"direct":{"$ref":"#/$defs/x"},"child":{"$ref":"#/$defs/x/allOf/0"},"anchor":{"$ref":"#c"},"dynamic":{"$dynamicRef":"#d"}},"$defs":{"x":{"$schema":"json-schema:///meta/no-validation","allOf":[{"$anchor":"c","minimum":5},{"$dynamicAnchor":"d","minimum":5}]}}}"##;
+const SUBSCHEMA_WITH_META_SCHEMA_THROUGH_REF: &str = r##"{"properties":{"inline":{"$schema":"json-schema:///meta/no-validation","allOf":[{"minimum":5}]},"direct":{"$ref":"#/$defs/x"},"child":{"$ref":"#/$defs/x/allOf/0"},"anchor":{"$ref":"#c"},"dynamic":{"$dynamicRef":"#d"},"unknown":{"$ref":"#/x/a/allOf/0"}},"$defs":{"x":{"$schema":"json-schema:///meta/no-validation","allOf":[{"$anchor":"c","minimum":5},{"$dynamicAnchor":"d","minimum":5}]}},"x":{"a":{"$schema":"json-schema:///meta/no-validation","allOf":[{"minimum":5}]}}}"##;
 const SUBSCHEMA_UNDER_META_SCHEMA_THROUGH_REF: &str = r##"{"$schema":"json-schema:///meta/no-validation","properties":{"inline":{"$schema":"https://json-schema.org/draft/2019-09/schema","allOf":[{"minimum":5}]},"child":{"$ref":"#/$defs/x/allOf/0"},"anchor":{"$ref":"#c"},"resource":{"$ref":"https://example.com/r"}},"$defs":{"x":{"$schema":"https://json-schema.org/draft/2019-09/schema","allOf":[{"$anchor":"c","minimum":5}]},"r":{"$id":"https://example.com/r","allOf":[{"minimum":5}]}}}"##;
 const CONTAINS_LIMITS_UNDER_META_SCHEMA: &str = r#"{"$schema":"json-schema:///meta/no-validation","properties":{"min":{"contains":{"items":false},"minContains":2},"max":{"contains":{"items":false},"maxContains":1},"zero":{"contains":{"items":false},"minContains":0}}}"#;
 const EVALUATED_BRANCH_UNDER_META_SCHEMA: &str = r#"{"$schema":"json-schema:///meta/no-validation","anyOf":[{"properties":{"a":{}},"allOf":[{"properties":{"a":{"minimum":5}}}]},{"properties":{"b":{}}}],"unevaluatedProperties":false}"#;
@@ -978,6 +978,15 @@ struct CustomMetaSchemaOfResourceValidator;
 )]
 struct CustomMetaSchemaFragmentIdValidator;
 
+#[jsonschema::validator(
+    schema = r##"{"$ref":"https://example.com/openapi.json#/components/schemas/Sized"}"##,
+    resources = {
+        "https://example.com/meta" => { schema = r##"{"$id":"https://example.com/meta","$schema":"http://json-schema.org/draft-07/schema#"}"## },
+        "https://example.com/openapi.json" => { openapi = r##"{"openapi":"3.1.0","jsonSchemaDialect":"https://example.com/meta","components":{"schemas":{"Sized":{"$ref":"#/components/schemas/Number","minimum":5},"Number":{"type":"number"}}}}"## }
+    }
+)]
+struct CustomMetaSchemaOfOpenApiDocumentValidator;
+
 #[test_case(serde_json::json!(1), true ; "number below the ignored minimum")]
 #[test_case(serde_json::json!("a"), false ; "string")]
 fn test_custom_meta_schema_draft(instance: serde_json::Value, expected: bool) {
@@ -991,6 +1000,10 @@ fn test_custom_meta_schema_draft(instance: serde_json::Value, expected: bool) {
     );
     assert_eq!(
         CustomMetaSchemaFragmentIdValidator::is_valid(&instance),
+        expected
+    );
+    assert_eq!(
+        CustomMetaSchemaOfOpenApiDocumentValidator::is_valid(&instance),
         expected
     );
 }
@@ -1425,7 +1438,7 @@ struct SubschemaWithMetaSchema;
 struct EmbeddedResourceWithMetaSchema;
 
 #[jsonschema::validator(
-    schema = r##"{"properties":{"inline":{"$schema":"json-schema:///meta/no-validation","allOf":[{"minimum":5}]},"direct":{"$ref":"#/$defs/x"},"child":{"$ref":"#/$defs/x/allOf/0"},"anchor":{"$ref":"#c"},"dynamic":{"$dynamicRef":"#d"}},"$defs":{"x":{"$schema":"json-schema:///meta/no-validation","allOf":[{"$anchor":"c","minimum":5},{"$dynamicAnchor":"d","minimum":5}]}}}"##,
+    schema = r##"{"properties":{"inline":{"$schema":"json-schema:///meta/no-validation","allOf":[{"minimum":5}]},"direct":{"$ref":"#/$defs/x"},"child":{"$ref":"#/$defs/x/allOf/0"},"anchor":{"$ref":"#c"},"dynamic":{"$dynamicRef":"#d"},"unknown":{"$ref":"#/x/a/allOf/0"}},"$defs":{"x":{"$schema":"json-schema:///meta/no-validation","allOf":[{"$anchor":"c","minimum":5},{"$dynamicAnchor":"d","minimum":5}]}},"x":{"a":{"$schema":"json-schema:///meta/no-validation","allOf":[{"minimum":5}]}}}"##,
     resources = {
         "json-schema:///meta/no-validation" => { schema = r#"{"$id":"json-schema:///meta/no-validation","$schema":"https://json-schema.org/draft/2020-12/schema","$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/core":true,"https://json-schema.org/draft/2020-12/vocab/applicator":true,"https://json-schema.org/draft/2020-12/vocab/validation":false,"https://json-schema.org/draft/2020-12/vocab/unevaluated":true,"https://json-schema.org/draft/2020-12/vocab/format-annotation":true}}"# },
     }
@@ -1565,6 +1578,7 @@ struct UnevaluatedItemsBeside201909Branch;
 #[test_case(SubschemaWithMetaSchemaThroughRef::is_valid, SubschemaWithMetaSchemaThroughRef::validate, SubschemaWithMetaSchemaThroughRef::iter_errors, SubschemaWithMetaSchemaThroughRef::evaluate, SUBSCHEMA_WITH_META_SCHEMA_THROUGH_REF, referencing::Draft::Draft202012, serde_json::json!({"child": 1}) ; "meta_schema_subschema_child_through_ref")]
 #[test_case(SubschemaWithMetaSchemaThroughRef::is_valid, SubschemaWithMetaSchemaThroughRef::validate, SubschemaWithMetaSchemaThroughRef::iter_errors, SubschemaWithMetaSchemaThroughRef::evaluate, SUBSCHEMA_WITH_META_SCHEMA_THROUGH_REF, referencing::Draft::Draft202012, serde_json::json!({"anchor": 1}) ; "meta_schema_subschema_child_through_anchor")]
 #[test_case(SubschemaWithMetaSchemaThroughRef::is_valid, SubschemaWithMetaSchemaThroughRef::validate, SubschemaWithMetaSchemaThroughRef::iter_errors, SubschemaWithMetaSchemaThroughRef::evaluate, SUBSCHEMA_WITH_META_SCHEMA_THROUGH_REF, referencing::Draft::Draft202012, serde_json::json!({"dynamic": 1}) ; "meta_schema_subschema_child_through_dynamic_anchor")]
+#[test_case(SubschemaWithMetaSchemaThroughRef::is_valid, SubschemaWithMetaSchemaThroughRef::validate, SubschemaWithMetaSchemaThroughRef::iter_errors, SubschemaWithMetaSchemaThroughRef::evaluate, SUBSCHEMA_WITH_META_SCHEMA_THROUGH_REF, referencing::Draft::Draft202012, serde_json::json!({"unknown": 1}) ; "meta_schema_subschema_child_through_ref_below_unknown_keyword")]
 #[test_case(SubschemaUnderMetaSchemaThroughRef::is_valid, SubschemaUnderMetaSchemaThroughRef::validate, SubschemaUnderMetaSchemaThroughRef::iter_errors, SubschemaUnderMetaSchemaThroughRef::evaluate, SUBSCHEMA_UNDER_META_SCHEMA_THROUGH_REF, referencing::Draft::Draft202012, serde_json::json!({"inline": 1}) ; "standard_subschema_under_meta_schema_inline")]
 #[test_case(SubschemaUnderMetaSchemaThroughRef::is_valid, SubschemaUnderMetaSchemaThroughRef::validate, SubschemaUnderMetaSchemaThroughRef::iter_errors, SubschemaUnderMetaSchemaThroughRef::evaluate, SUBSCHEMA_UNDER_META_SCHEMA_THROUGH_REF, referencing::Draft::Draft202012, serde_json::json!({"child": 1}) ; "standard_subschema_under_meta_schema_child_through_ref")]
 #[test_case(SubschemaUnderMetaSchemaThroughRef::is_valid, SubschemaUnderMetaSchemaThroughRef::validate, SubschemaUnderMetaSchemaThroughRef::iter_errors, SubschemaUnderMetaSchemaThroughRef::evaluate, SUBSCHEMA_UNDER_META_SCHEMA_THROUGH_REF, referencing::Draft::Draft202012, serde_json::json!({"anchor": 1}) ; "standard_subschema_under_meta_schema_child_through_anchor")]
