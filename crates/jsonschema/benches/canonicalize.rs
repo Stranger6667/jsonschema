@@ -367,6 +367,17 @@ mod bench {
         let many_extended_definitions = chain_of_extended_definitions(1600, false);
         let many_nested_all_of = chain_of_nested_all_of(3200);
         let extended_closed_definitions = chain_of_extended_definitions(200, true);
+        // A few of the definitions also require one of two properties.
+        let extended_definitions_with_alternatives = {
+            let mut schema = chain_of_extended_definitions(200, false);
+            for i in [0, 67, 134] {
+                schema["$defs"][format!("level{i}")]["anyOf"] = json!([
+                    {"required": [format!("p{i}")]},
+                    {"required": [format!("p{}", i + 1)]},
+                ]);
+            }
+            schema
+        };
 
         let wide_15_40 = wide(15, 40);
         let wide_8_200 = wide(8, 200);
@@ -414,6 +425,10 @@ mod bench {
             ("many_extended_definitions", &many_extended_definitions),
             ("many_nested_all_of", &many_nested_all_of),
             ("extended_closed_definitions", &extended_closed_definitions),
+            (
+                "extended_definitions_with_alternatives",
+                &extended_definitions_with_alternatives,
+            ),
             ("wide_15_40", &wide_15_40),
             ("wide_8_200", &wide_8_200),
             ("wide_numeric_grid", &wide_numeric_grid),
