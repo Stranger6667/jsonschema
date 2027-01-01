@@ -3,7 +3,7 @@ use insta::assert_snapshot;
 use serde_json::{json, Map, Value};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::{collections::HashMap, fs};
+use std::{collections::HashMap, fs, ops::Range};
 use tempfile::tempdir;
 use test_case::test_case;
 
@@ -3465,17 +3465,16 @@ fn expression_tree_of_many_kinds(kinds: usize, required: &[&str], span: &Value) 
     })
 }
 
+fn arrays_containing_each(values: Range<usize>) -> Value {
+    let contains: Vec<Value> = values
+        .map(|value| json!({"contains": {"const": value}}))
+        .collect();
+    json!({"type": "array", "allOf": contains})
+}
+
 #[test_case(
-    &json!({"type": "object", "required": ["choice"], "properties": {"size": {"type": "integer"}, "choice": {"oneOf": [
-        {"properties": {"a": {"type": "string"}, "kind": {"enum": ["first"]}}},
-        {"properties": {"b": {"maxLength": 10}, "kind": {"enum": ["second"]}}},
-        {"properties": {"b": {"maxLength": 12}, "c": {"type": "string"}, "kind": {"enum": ["third"]}}, "required": ["kind", "b", "d", "e"]}
-    ]}}}),
-    &json!({"type": "object", "maxProperties": 3, "required": ["choice"], "properties": {"size": {"type": "integer"}, "choice": {"oneOf": [
-        {"properties": {"a": {"type": "string"}, "kind": {"enum": ["first"]}}},
-        {"properties": {"b": {"maxLength": 10}, "kind": {"enum": ["second"]}}},
-        {"properties": {"b": {"maxLength": 12}, "c": {"type": "string"}, "kind": {"enum": ["third"]}}, "required": ["kind", "b", "d", "e"]}
-    ]}}}),
+    &arrays_containing_each(0..28),
+    &arrays_containing_each(0..42),
     "compare_undecided_difference_too_large";
     "a difference too large to work out"
 )]

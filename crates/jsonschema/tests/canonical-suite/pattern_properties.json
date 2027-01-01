@@ -318,6 +318,61 @@
     ]
   },
   {
+    "description": "a branch whose entry reads the same as its sibling's beside their shared pattern is covered",
+    "schema": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": ["x"],
+          "properties": {"a": {"$ref": "#/$defs/filled"}},
+          "patternProperties": {"^a": {"$ref": "#/$defs/text"}}
+        },
+        {
+          "type": "object",
+          "properties": {"a": {"type": "string"}},
+          "patternProperties": {"^a": {"$ref": "#/$defs/text"}}
+        }
+      ],
+      "$defs": {"text": {"type": "string"}, "filled": {"minLength": 1}}
+    },
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {"a": {"$ref": "#/$defs/text"}},
+      "patternProperties": {"^a": {"$ref": "#/$defs/text"}},
+      "$defs": {"text": {"type": "string"}}
+    },
+    "tests": [
+      {"data": {"a": "b"}, "valid": true},
+      {"data": {"a": "", "x": 1}, "valid": true},
+      {"data": {"a": 1, "x": 1}, "valid": false},
+      {"data": {"ab": 1}, "valid": false}
+    ]
+  },
+  {
+    "description": "an entry excluding a key its branch's pattern excludes goes beside an alternative narrower elsewhere",
+    "schema": {
+      "type": "object",
+      "anyOf": [
+        {"properties": {"a": false}},
+        {"properties": {"a": {"type": "null"}, "b": false}, "patternProperties": {"^b": false}}
+      ]
+    },
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {"type": "object", "properties": {"a": {"type": "null"}}, "patternProperties": {"^b": false}},
+        {"type": "object", "properties": {"a": false}}
+      ]
+    },
+    "tests": [
+      {"data": {"b": 1}, "valid": true},
+      {"data": {"a": null}, "valid": true},
+      {"data": {"a": null, "b": 1}, "valid": false},
+      {"data": {"a": 1}, "valid": false}
+    ]
+  },
+  {
     "description": "intersect: pattern maps merge and a shared pattern intersects",
     "schema": {
       "allOf": [

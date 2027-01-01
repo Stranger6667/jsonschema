@@ -2724,17 +2724,39 @@ fn siblings_of(packed: &[Schema], index: usize) -> Vec<Schema> {
         .collect()
 }
 
-/// Every key the leaves other than `index` name, sorted and deduplicated.
-fn keys_beside(leaves: &[ObjectLeaf], index: usize) -> Vec<Arc<str>> {
-    let mut keys: Vec<Arc<str>> = leaves
+/// The keys the leaves name, sorted, each beside the one leaf naming it when no other does.
+fn named_keys(leaves: &[ObjectLeaf]) -> Vec<(Arc<str>, Option<usize>)> {
+    let mut named: Vec<(&Arc<str>, Option<usize>)> = leaves
         .iter()
         .enumerate()
-        .filter(|(sibling, _)| *sibling != index)
-        .flat_map(|(_, leaf)| leaf.required.iter().chain(leaf.properties.keys()).cloned())
+        .flat_map(|(index, leaf)| {
+            leaf.required
+                .iter()
+                .chain(leaf.properties.keys())
+                .map(move |key| (key, Some(index)))
+        })
         .collect();
-    keys.sort();
-    keys.dedup();
-    keys
+    named.sort_unstable();
+    named.dedup_by(|next, kept| {
+        let repeated = next.0 == kept.0;
+        if repeated && next.1 != kept.1 {
+            kept.1 = None;
+        }
+        repeated
+    });
+    named
+        .into_iter()
+        .map(|(key, sole)| (Arc::clone(key), sole))
+        .collect()
+}
+
+/// Every key the leaves other than `index` name, sorted and deduplicated.
+fn keys_beside(named: &[(Arc<str>, Option<usize>)], index: usize) -> Vec<Arc<str>> {
+    named
+        .iter()
+        .filter(|(_, sole)| *sole != Some(index))
+        .map(|(key, _)| Arc::clone(key))
+        .collect()
 }
 
 /// Whether some leaf accepts the whole piece, or both halves of a key-presence split do
@@ -2790,7 +2812,7 @@ fn every_leaf_misses_the_piece_holding_every_key(
         holding.required = required.into();
     }
     let every_leaf_misses = leaves.iter().all(|leaf| match leaf.kind() {
-        SchemaKind::Object(leaf) => constrains_a_free_required_key(leaf.get(), &holding),
+        SchemaKind::Object(leaf) => keys_narrowed_by(leaf.get(), &holding, ctx).next().is_some(),
         SchemaKind::False => true,
         // Read off the property maps alone; a leaf packed into anything else may accept it.
         SchemaKind::MultiType(_)
@@ -2913,36 +2935,54 @@ fn requires_every_key_of(piece: &ObjectLeaf, leaf: &ObjectLeaf) -> bool {
         .all(|key| piece.required.binary_search(key).is_ok())
 }
 
-/// Whether `leaf` rejects a value at a key every object of `piece` holds and the piece says nothing
-/// about, so that `leaf` cannot accept every object of a `piece` that accepts any. Reads the
-/// property maps alone, where deciding it by intersection would merge them.
-fn constrains_a_free_required_key(leaf: &ObjectLeaf, piece: &ObjectLeaf) -> bool {
-    free_required_keys_constrained_by(leaf, piece)
-        .next()
-        .is_some()
-}
-
-/// The keys [`constrains_a_free_required_key`] finds, in `leaf`'s order.
-fn free_required_keys_constrained_by<'a>(
-    leaf: &'a ObjectLeaf,
-    piece: &'a ObjectLeaf,
-) -> impl Iterator<Item = &'a Arc<str>> {
-    debug_assert!(
-        piece.required.windows(2).all(|pair| pair[0] < pair[1]),
-        "required keys must be sorted and distinct for the binary search"
-    );
-    // Any of these could constrain the value at a required key beyond what the entries say.
-    let entries_say_it_all = piece.additional.is_none()
-        && piece.property_names.is_none()
-        && piece.pattern_properties.is_empty()
-        && piece.violations.is_empty();
-    leaf.properties
+/// The keys at which `outer` rejects a value that `inner` accepts there. An object cut from `inner`
+/// that still accepts such a value has objects `outer` rejects, so `outer` does not cover it. Reads
+/// the entries alone, where deciding it by intersection would merge both property maps.
+/// ```text
+/// e.g.  outer {"properties": {"a": false, "b": {"type": "string"}}}
+///       inner {"properties": {"b": {"const": "x"}, "c": {"type": "null"}}}
+///       =>  "a": `inner` accepts any value there, and `outer` accepts each value `inner` does at "b"
+/// ```
+fn keys_narrowed_by<'leaf>(
+    outer: &'leaf ObjectLeaf,
+    inner: &'leaf ObjectLeaf,
+    ctx: &'leaf CanonicalizationContext,
+) -> impl Iterator<Item = &'leaf Arc<str>> {
+    // Required keys filling `maxProperties` leave no room for a value at another key. One more slot
+    // is for a key the caller makes required.
+    let has_room = inner
+        .effective_maximum()
+        .is_none_or(|maximum| BoundCardinality::from(inner.required.len() as u64 + 2) <= maximum);
+    // Any of these may narrow a key that `inner` does not name.
+    let entries_say_it_all = inner.additional.is_none()
+        && inner.property_names.is_none()
+        && inner.pattern_properties.is_empty()
+        && inner.violations.is_empty();
+    outer
+        .properties
         .iter()
         .filter(move |(key, entry)| {
-            entries_say_it_all
-                && rejects_some_value(entry)
-                && piece.properties.get(key).is_none()
-                && piece.required.binary_search(key).is_ok()
+            (has_room || inner.required.binary_search(key).is_ok())
+                && match inner.properties.get(key) {
+                    Some(own) => {
+                        own != *entry
+                            && holds_exactly(ctx, || {
+                                // A pass may have widened the entry past a pattern matching the key.
+                                let mut named =
+                                    PropertyMap::from_iter([((*key).clone(), own.clone())]);
+                                merge_matching_patterns(
+                                    &mut named,
+                                    &inner.pattern_properties,
+                                    key,
+                                    ctx,
+                                );
+                                named.get(key).is_some_and(|own| {
+                                    intersect(own.clone(), (*entry).clone(), ctx) != *own
+                                })
+                            })
+                    }
+                    None => entries_say_it_all && rejects_some_value(entry),
+                }
         })
         .map(|(key, _)| key)
 }
@@ -2978,24 +3018,25 @@ fn widen_size_window_covered_by_siblings(
     ctx: &CanonicalizationContext,
 ) -> bool {
     let packed = packed_leaves(leaves, cache, ctx);
-    for index in 0..leaves.len() {
-        let Some(rays) = negate::length_windows(&leaves[index].sizes) else {
+    let named = named_keys(leaves);
+    for (index, leaf) in leaves.iter_mut().enumerate() {
+        let Some(rays) = negate::length_windows(&leaf.sizes) else {
             continue;
         };
         if rays.is_empty() {
             continue;
         }
         let siblings = siblings_of(&packed, index);
-        let keys = keys_beside(leaves, index);
+        let keys = keys_beside(&named, index);
         for ray in rays {
             let drops_minimum = ray.minimum.is_none();
-            let mut piece = leaves[index].clone();
+            let mut piece = leaf.clone();
             piece.sizes = ray;
             if holds_exactly(ctx, || split_piece_is_covered(piece, &siblings, &keys, ctx)) {
                 if drops_minimum {
-                    leaves[index].sizes.minimum = None;
+                    leaf.sizes.minimum = None;
                 } else {
-                    leaves[index].sizes.maximum = None;
+                    leaf.sizes.maximum = None;
                 }
                 return true;
             }
@@ -3023,6 +3064,7 @@ fn drop_object_branch_covered_by_siblings(
     ctx: &CanonicalizationContext,
 ) -> bool {
     let packed = packed_leaves(leaves, cache, ctx);
+    let named = named_keys(leaves);
     for index in 0..leaves.len() {
         let siblings = siblings_of(&packed, index);
         // Siblings sharing no value with the branch cover no part of it, and every piece the walks
@@ -3045,7 +3087,7 @@ fn drop_object_branch_covered_by_siblings(
         {
             continue;
         }
-        let keys = keys_beside(leaves, index);
+        let keys = keys_beside(&named, index);
         if holds_exactly(ctx, || {
             split_piece_is_covered(leaves[index].clone(), &siblings, &keys, ctx)
         }) {
@@ -3139,8 +3181,7 @@ fn drop_required_covered_by_sibling(
             .filter(|&sibling| sibling != index)
             .filter(|&sibling| requires_every_key_of(&leaves[index], &leaves[sibling]))
             .filter_map(|sibling| {
-                let mut blocking =
-                    free_required_keys_constrained_by(&leaves[sibling], &leaves[index]);
+                let mut blocking = keys_narrowed_by(&leaves[sibling], &leaves[index], ctx);
                 let first = blocking.next().cloned();
                 // Two keys rule the sibling out whichever one is dropped.
                 blocking.next().is_none().then_some((sibling, first))
@@ -3159,17 +3200,6 @@ fn drop_required_covered_by_sibling(
                 })
                 .map(|(sibling, _)| *sibling)
                 .collect();
-            // The pairs computed once pick the same siblings as a check against the leaf without
-            // the key.
-            debug_assert_eq!(candidates, {
-                let mut weakened = leaves[index].clone();
-                weakened.required = without_key(&weakened.required, key_index);
-                (0..leaves.len())
-                    .filter(|&sibling| sibling != index)
-                    .filter(|&sibling| requires_every_key_of(&weakened, &leaves[sibling]))
-                    .filter(|&sibling| !constrains_a_free_required_key(&leaves[sibling], &weakened))
-                    .collect::<Vec<_>>()
-            });
             if candidates.is_empty() {
                 continue;
             }
@@ -3231,6 +3261,17 @@ fn drop_size_bound_covered_by_sibling(
 ) -> bool {
     for index in 0..leaves.len() {
         let slice_covered = |slice: ObjectLeaf, leaves: &[ObjectLeaf]| {
+            let candidates: Vec<usize> = (0..leaves.len())
+                .filter(|&sibling| sibling != index)
+                .filter(|&sibling| {
+                    keys_narrowed_by(&leaves[sibling], &slice, ctx)
+                        .next()
+                        .is_none()
+                })
+                .collect();
+            if candidates.is_empty() {
+                return false;
+            }
             let Some(slice) = computed_exactly(ctx, || object_leaf(slice, ctx))
                 .filter(|slice| !matches!(slice.kind(), SchemaKind::False))
             else {
@@ -3239,17 +3280,15 @@ fn drop_size_bound_covered_by_sibling(
             // Probed one sibling at a time: a sibling whose intersection this run could only
             // approximate says nothing, and wrapping the whole search in one probe would let it
             // bury a later sibling that covers exactly.
-            (0..leaves.len())
-                .filter(|&sibling| sibling != index)
-                .any(|sibling| {
-                    holds_exactly(ctx, || {
-                        intersect(
-                            slice.clone(),
-                            object_leaf(leaves[sibling].clone(), ctx),
-                            ctx,
-                        ) == slice
-                    })
+            candidates.into_iter().any(|sibling| {
+                holds_exactly(ctx, || {
+                    intersect(
+                        slice.clone(),
+                        object_leaf(leaves[sibling].clone(), ctx),
+                        ctx,
+                    ) == slice
                 })
+            })
         };
         if let Some(below_minimum) = leaves[index]
             .sizes
@@ -3317,6 +3356,15 @@ fn drop_size_bound_covered_by_sibling(
     false
 }
 
+/// A sibling that may cover what a leaf gains by taking the sibling's entry at one key.
+struct WideningSibling {
+    index: usize,
+    /// The one key it requires and the leaf does not.
+    required_beyond: Option<Arc<str>>,
+    /// Up to two of the keys at which it rejects a value the leaf accepts.
+    narrowed: Vec<Arc<str>>,
+}
+
 /// Widen a property entry by the union with a sibling's entry at the same key when the sibling
 /// covers the difference, so a union produced by intersection and the same union written directly
 /// agree. The objects the widening adds all hold the key with a value the sibling's entry accepts,
@@ -3345,38 +3393,50 @@ fn widen_entry_covered_by_sibling(
         if leaves[index].additional.is_some() {
             continue;
         }
-        // The gained leaf requires this leaf's keys and the one being widened; a sibling requiring
-        // any other key accepts nothing it accepts. Read once per pair rather than per key: each
-        // sibling comes with the one key it requires beyond this leaf's, if any.
-        let reachable: Vec<(usize, Option<Arc<str>>)> = (0..leaves.len())
+        // The gained leaf requires this leaf's keys and the one being widened, where it has the
+        // sibling's entry. A sibling requiring any other key accepts nothing it accepts, and one
+        // narrower at any other key does not cover it. Read once per pair rather than per key: each
+        // sibling comes with the keys of either kind, two being enough to rule it out.
+        let reachable: Vec<WideningSibling> = (0..leaves.len())
             .filter(|&sibling| sibling != index && leaves[sibling].additional.is_none())
             .filter_map(|sibling| {
                 let mut beyond = leaves[sibling]
                     .required
                     .iter()
                     .filter(|required| leaves[index].required.binary_search(required).is_err());
-                let first = beyond.next().cloned();
-                beyond.next().is_none().then_some((sibling, first))
+                let required_beyond = beyond.next().cloned();
+                beyond.next().is_none().then(|| WideningSibling {
+                    index: sibling,
+                    required_beyond,
+                    narrowed: keys_narrowed_by(&leaves[sibling], &leaves[index], written)
+                        .take(2)
+                        .cloned()
+                        .collect(),
+                })
             })
             .collect();
         let keys: Vec<Arc<str>> = leaves[index].properties.keys().cloned().collect();
         for key in keys {
+            // The leaf's own keywords may leave no value to gain at the key, and any sibling covers
+            // nothing.
+            let may_gain_nothing = leaves[index]
+                .pattern_properties
+                .keys()
+                .any(|pattern| matches_key(pattern, &key, written))
+                || (!leaves[index].violations.is_empty()
+                    && leaves[index].effective_maximum().is_some());
             let candidates: Vec<usize> = reachable
                 .iter()
-                .filter(|(_, beyond)| beyond.as_ref().is_none_or(|beyond| *beyond == key))
-                .map(|(sibling, _)| *sibling)
+                .filter(|sibling| {
+                    sibling
+                        .required_beyond
+                        .as_ref()
+                        .is_none_or(|beyond| *beyond == key)
+                        && (may_gain_nothing
+                            || sibling.narrowed.iter().all(|narrowed| *narrowed == key))
+                })
+                .map(|sibling| sibling.index)
                 .collect();
-            // The pairs computed once pick the same siblings as a check of the required lists at
-            // this key.
-            debug_assert_eq!(
-                candidates,
-                (0..leaves.len())
-                    .filter(|&sibling| sibling != index && leaves[sibling].additional.is_none())
-                    .filter(|&sibling| leaves[sibling].required.iter().all(|required| {
-                        *required == key || leaves[index].required.binary_search(required).is_ok()
-                    }))
-                    .collect::<Vec<_>>()
-            );
             for sibling in candidates {
                 let entry = leaves[index]
                     .properties
@@ -5130,11 +5190,16 @@ pub(crate) fn object_leaf(mut leaf: ObjectLeaf, ctx: &CanonicalizationContext) -
     // e.g.  {"type": "object", "propertyNames": {"const": "foo"}, "required": ["bar"]}
     //       =>  {"not": {}}
     if let Some(names) = &leaf.property_names {
-        if leaf
-            .required
-            .iter()
-            .any(|key| matches!(accepts_key(names, key, ctx), Verdict::Rejects))
-        {
+        // Both lists are sorted, so one walk over a finite set of names decides every required key.
+        let rejects_one = if let Some(values) = names.kind().finite_values() {
+            let mut accepted = AscendingMembership::new(values);
+            leaf.required.iter().any(|key| !accepted.holds(key))
+        } else {
+            leaf.required
+                .iter()
+                .any(|key| matches!(accepts_key(names, key, ctx), Verdict::Rejects))
+        };
+        if rejects_one {
             return Schema::falsy();
         }
     }

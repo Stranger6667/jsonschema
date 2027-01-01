@@ -3292,6 +3292,50 @@
     ]
   },
   {
+    "description": "a property with no room left beside a required key and a key breaking a negated pattern",
+    "schema": {
+      "type": "object",
+      "maxProperties": 2,
+      "not": {
+        "anyOf": [
+          {"properties": {"a": {"type": "object"}}, "patternProperties": {"^c": false}},
+          {"properties": {"b": {"type": "array"}}},
+          {"properties": {"b": {"type": "object"}}, "required": ["a"]}
+        ]
+      }
+    },
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {
+          "type": "object",
+          "maxProperties": 2,
+          "required": ["a", "b"],
+          "properties": {
+            "a": {"type": ["null", "boolean", "number", "string", "array"]},
+            "b": {"type": ["null", "boolean", "number", "string"]}
+          }
+        },
+        {
+          "type": "object",
+          "maxProperties": 2,
+          "required": ["b"],
+          "not": {"patternProperties": {"^c": false}},
+          "properties": {
+            "a": {"type": ["null", "boolean", "number", "string", "array"]},
+            "b": {"type": ["null", "boolean", "number", "string", "object"]}
+          }
+        }
+      ]
+    },
+    "tests": [
+      {"data": {"a": 1, "b": 1}, "valid": true},
+      {"data": {"b": {}, "c": 1}, "valid": true},
+      {"data": {"a": 1, "b": {}}, "valid": false},
+      {"data": {"b": [], "c": 1}, "valid": false}
+    ]
+  },
+  {
     "description": "a value set narrowed by a negated additionalProperties keeps only the breaking member",
     "schema": {"allOf": [
       {"enum": [{"c": 5}, {"c": "s"}, {"a": 1}]},
