@@ -1515,6 +1515,24 @@
     ]
   },
   {
+    "description": "draft 4 keeps a listed object whose whole number satisfies the additionalProperties another branch negates",
+    "draft": "draft4",
+    "schema": {"anyOf": [{"enum": [{"a": 1}]}, {"type": "object", "not": {"additionalProperties": {"type": "integer"}}}]},
+    "expected": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "anyOf": [
+        {"type": "object", "not": {"additionalProperties": {"type": "integer"}}},
+        {"enum": [{"a": 1}]}
+      ]
+    },
+    "satisfiable": true,
+    "tests": [
+      {"data": {"a": 1}, "valid": true},
+      {"data": {"a": 1.5}, "valid": true},
+      {"data": {"a": 2}, "valid": false}
+    ]
+  },
+  {
     "description": "a key both sides name intersects both entries and neither side's additionalProperties",
     "schema": {
       "allOf": [

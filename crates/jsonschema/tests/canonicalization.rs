@@ -11267,6 +11267,37 @@ fn an_unchecked_format_decides_neither_coverage_nor_difference() {
     );
 }
 
+// Only a checker for the format tells whether the value is accepted.
+#[test_case(
+    &json!({"oneOf": [
+        {},
+        {"type": "string", "not": {"format": "x-custom"}},
+        {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}, "c": {"type": "string"}, "d": {"type": "string"}, "e": {"type": "string"}}},
+        {"type": "object", "properties": {"f": {"type": "string"}, "g": {"type": "string"}, "h": {"type": "string"}, "i": {"type": "string"}, "j": {"type": "string"}}}
+    ]}),
+    &json!("a");
+    "in a branch of a oneOf"
+)]
+#[test_case(
+    &json!({"propertyNames": {"not": {"format": "x-custom"}}}),
+    &json!({"a": 1});
+    "excluded from property names"
+)]
+fn covers_leaves_a_format_without_a_checker_undecided(schema: &Value, value: &Value) {
+    let canonical = |schema: &Value| {
+        options()
+            .should_validate_formats(true)
+            .canonicalize(schema)
+            .expect("canonicalizes")
+    };
+    assert!(matches!(
+        canonical(schema)
+            .covers(&canonical(&json!({"const": value})))
+            .expect("compares"),
+        Containment::Unknown(_)
+    ));
+}
+
 // The same unchecked keyword on both sides: every value either side accepts satisfies it already,
 // so the merge rests on nothing undecided.
 #[test]
@@ -13420,6 +13451,90 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     Containment::Yes;
     "a reference to a constant beside another constant"
 )]
+#[test_case(
+    &one_of_overlapping_objects(),
+    &json!({"const": null}),
+    Containment::Yes;
+    "a constant one branch of a oneOf accepts"
+)]
+#[test_case(
+    &one_of_overlapping_objects(),
+    &json!({"enum": [null, "a", {"a": 1, "f": 1}]}),
+    Containment::Yes;
+    "values one branch of a oneOf accepts each"
+)]
+#[test_case(
+    &one_of_overlapping_objects(),
+    &json!({"enum": [null, {}]}),
+    Containment::No;
+    "a value several branches of a oneOf accept beside one a single branch accepts"
+)]
+#[test_case(
+    &json!({"properties": {"k": one_of_overlapping_objects()}}),
+    &json!({"const": {"k": null}}),
+    Containment::Yes;
+    "a property one branch of a oneOf accepts"
+)]
+#[test_case(
+    &json!({"items": one_of_overlapping_objects()}),
+    &json!({"const": [null]}),
+    Containment::Yes;
+    "an element one branch of a oneOf accepts"
+)]
+#[test_case(
+    &json!({"contains": one_of_overlapping_objects()}),
+    &json!({"const": [{}, null]}),
+    Containment::Yes;
+    "an element under contains one branch of a oneOf accepts"
+)]
+#[test_case(
+    &json!({"contains": one_of_overlapping_objects(), "minContains": 0, "maxContains": 1}),
+    &json!({"const": [null, null]}),
+    Containment::No;
+    "more elements than maxContains one branch of a oneOf accepts"
+)]
+#[test_case(
+    &json!({"type": "object", "not": {"additionalProperties": one_of_overlapping_objects()}}),
+    &json!({"const": {"k": {}}}),
+    Containment::Yes;
+    "an undeclared property several branches of a oneOf accept under a negation"
+)]
+#[test_case(
+    &json!({"type": "object", "not": {"additionalProperties": one_of_overlapping_objects()}}),
+    &json!({"const": {"k": null}}),
+    Containment::No;
+    "an undeclared property one branch of a oneOf accepts under a negation"
+)]
+#[test_case(
+    &json!({"type": "object", "not": {"patternProperties": {"^k": one_of_overlapping_objects()}}}),
+    &json!({"const": {"k": {}}}),
+    Containment::Yes;
+    "a matched property several branches of a oneOf accept under a negation"
+)]
+#[test_case(
+    &draft4(&one_of_overlapping_objects()),
+    &draft4(&json!({"enum": [null]})),
+    Containment::Yes;
+    "a Draft 4 constant one branch of a oneOf accepts"
+)]
+#[test_case(
+    &draft4(&json!({"items": one_of_overlapping_objects()})),
+    &draft4(&json!({"enum": [[1]]})),
+    Containment::Yes;
+    "a Draft 4 whole number one branch of a oneOf accepts"
+)]
+#[test_case(
+    &json!({"$defs": {"Node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/Node"}}}}, "$ref": "#/$defs/Node"}),
+    &json!({"const": {"next": {}}}),
+    Containment::Yes;
+    "a constant a recursive target accepts"
+)]
+#[test_case(
+    &json!({"$defs": {"Node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/Node"}}}}, "$ref": "#/$defs/Node"}),
+    &json!({"const": {"next": null}}),
+    Containment::No;
+    "a constant a recursive target rejects"
+)]
 fn covers_decides(outer: &Value, inner: &Value, expected: Containment) {
     let outer = canonicalize(outer).expect("canonicalizes");
     let inner = canonicalize(inner).expect("canonicalizes");
@@ -13570,6 +13685,16 @@ fn union_of_two_records(record: &Value) -> Value {
             "note": {"type": "object", "required": ["text", "author"]}
         }
     })
+}
+
+// A `oneOf` that canonicalization keeps as written: anything at all, or objects with one of two sets
+// of string properties. A value is valid when it is no object or breaks both sets.
+fn one_of_overlapping_objects() -> Value {
+    json!({"oneOf": [
+        {},
+        {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}, "c": {"type": "string"}, "d": {"type": "string"}, "e": {"type": "string"}}},
+        {"type": "object", "properties": {"f": {"type": "string"}, "g": {"type": "string"}, "h": {"type": "string"}, "i": {"type": "string"}, "j": {"type": "string"}}}
+    ]})
 }
 
 // A choice whose exclusion `covers` cannot finish within its allowance.
@@ -13788,9 +13913,14 @@ fn covers_refutes_only_with_a_value_that_reaches_no_format_without_a_checker(
     );
 }
 
-// `snowflake` has no checker, and only the pointer to the document root says a value holds it.
-#[test]
-fn covers_stays_undecided_where_the_document_root_may_hold_a_format_without_a_checker() {
+// `snowflake` has no checker, and only the pointer to the document root says a value holds it. The
+// root rejects some values of the other keys whatever a checker says.
+#[test_case(false, Containment::Unknown(UnknownContainmentReason::DifferenceNotExpressible); "every refuting value holds the format")]
+#[test_case(true, Containment::No; "a value of another key refutes")]
+fn covers_reads_a_format_without_a_checker_under_the_document_root(
+    other_keys: bool,
+    expected: Containment,
+) {
     let read = |schema: &Value| {
         options()
             .should_validate_formats(true)
@@ -13804,12 +13934,10 @@ fn covers_stays_undecided_where_the_document_root_may_hold_a_format_without_a_ch
     let inner = read(&json!({
         "type": "object",
         "required": ["child"],
-        "properties": {"child": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}}
+        "properties": {"child": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}, "additionalProperties": other_keys}},
+        "additionalProperties": other_keys
     }));
-    assert_eq!(
-        outer.covers(&inner).expect("compares"),
-        Containment::Unknown(UnknownContainmentReason::DifferenceNotExpressible)
-    );
+    assert_eq!(outer.covers(&inner).expect("compares"), expected);
 }
 
 // A cycle closing in place re-enters its target on the same value, so assuming one target inside
@@ -14962,21 +15090,6 @@ fn covers_reads_a_pointer_beside_one_to_a_recursive_target() {
     assert_eq!(
         inline.covers(&referenced).expect("compares"),
         Containment::Yes
-    );
-}
-
-// A cyclic map leaves the pointer unread, so no value the argument names decides the question.
-#[test]
-fn covers_declines_over_an_unread_pointer() {
-    let recursive = canonicalize(&json!({
-        "$defs": {"Node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/Node"}}}},
-        "$ref": "#/$defs/Node"
-    }))
-    .expect("canonicalizes");
-    let value = canonicalize(&json!({"const": {"next": {}}})).expect("canonicalizes");
-    assert_eq!(
-        recursive.covers(&value).expect("compares"),
-        Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound)
     );
 }
 

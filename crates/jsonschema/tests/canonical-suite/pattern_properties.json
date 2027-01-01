@@ -1084,6 +1084,24 @@
     ]
   },
   {
+    "description": "draft 4 keeps a listed object whose whole number satisfies the patternProperties another branch negates",
+    "draft": "draft4",
+    "schema": {"anyOf": [{"enum": [{"a": 1}]}, {"type": "object", "not": {"patternProperties": {"^a": {"type": "integer"}}}}]},
+    "expected": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "anyOf": [
+        {"type": "object", "not": {"patternProperties": {"^a": {"type": "integer"}}}},
+        {"enum": [{"a": 1}]}
+      ]
+    },
+    "satisfiable": true,
+    "tests": [
+      {"data": {"a": 1}, "valid": true},
+      {"data": {"a": 1.5}, "valid": true},
+      {"data": {"a": 2}, "valid": false}
+    ]
+  },
+  {
     "description": "a required key matching a pattern leaves no room for the undeclared key a negation needs",
     "schema": {"type": "object", "required": ["xa"], "maxProperties": 1, "not": {"type": "object", "patternProperties": {"^x": {}}, "additionalProperties": {"type": "string"}}},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},

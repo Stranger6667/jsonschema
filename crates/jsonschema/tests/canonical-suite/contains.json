@@ -738,6 +738,27 @@
     ]
   },
   {
+    "description": "a listed array with more elements than maxContains matching a oneOf of overlapping objects is not valid",
+    "schema": {
+      "enum": [[null, null], [null, {}]],
+      "minContains": 0,
+      "maxContains": 1,
+      "contains": {
+        "oneOf": [
+          {},
+          {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}, "c": {"type": "string"}, "d": {"type": "string"}, "e": {"type": "string"}}},
+          {"type": "object", "properties": {"f": {"type": "string"}, "g": {"type": "string"}, "h": {"type": "string"}, "i": {"type": "string"}, "j": {"type": "string"}}}
+        ]
+      }
+    },
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "const": [null, {}]},
+    "satisfiable": true,
+    "tests": [
+      {"data": [null, null], "valid": false},
+      {"data": [null, {}], "valid": true}
+    ]
+  },
+  {
     "description": "a contains over a format without a checker stays beside a narrower contains",
     "schema": {
       "type": "array",
