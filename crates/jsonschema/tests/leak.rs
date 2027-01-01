@@ -203,6 +203,30 @@ fn unevaluated_chain(keyword: &str, last: &str) -> Value {
     })
 }
 
+/// Definitions that each have `keyword` and apply the next one, the last applying the middle one.
+fn unevaluated_in_every_definition_schema(keyword: &str) -> Value {
+    let mut definitions = Map::new();
+    for idx in 0..CYCLE_LENGTH {
+        let next = if idx + 1 < CYCLE_LENGTH {
+            idx + 1
+        } else {
+            CYCLE_LENGTH / 2
+        };
+        definitions.insert(
+            format!("C{idx}"),
+            json!({
+                "allOf": [{"$ref": format!("#/$defs/C{next}")}],
+                keyword: {"leak-probe": true}
+            }),
+        );
+    }
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": definitions,
+        "$ref": "#/$defs/C0"
+    })
+}
+
 fn run_validator(probe: Arc<DropProbe>, schema: &Value, instance: &Value) {
     let validator = jsonschema::options()
         .with_keyword("leak-probe", move |_, _, _| {
@@ -266,6 +290,8 @@ fn ref_cycle_through_deferred_target_releases_tree_on_drop(schema: &Value) {
 #[test_case(&unevaluated_through_then_schema(), &json!({"a": 1}); "unevaluatedProperties through then")]
 #[test_case(&unevaluated_items_through_then_schema(), &json!([1]); "unevaluatedItems through then")]
 #[test_case(&unevaluated_root_through_then_schema(), &json!({"a": 1}); "back to the schema with unevaluatedProperties")]
+#[test_case(&unevaluated_in_every_definition_schema("unevaluatedProperties"), &json!({"a": 1}); "unevaluatedProperties in every definition")]
+#[test_case(&unevaluated_in_every_definition_schema("unevaluatedItems"), &json!([1]); "unevaluatedItems in every definition")]
 fn ref_cycle_under_unevaluated_releases_tree_on_drop(schema: &Value, instance: &Value) {
     let probe = Arc::new(DropProbe);
     let weak: Weak<DropProbe> = Arc::downgrade(&probe);

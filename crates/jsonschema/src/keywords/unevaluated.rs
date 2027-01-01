@@ -93,6 +93,8 @@ pub(crate) enum ReferenceTarget<V> {
     /// A target still compiling when referenced, which owns this reference: owning it back would
     /// close an `Arc` cycle that is never freed.
     Cycle(Weak<OnceLock<V>>),
+    /// A target from an earlier round that is not final; the tree owns it.
+    Shared(Weak<OnceLock<V>>),
 }
 
 std::thread_local! {
@@ -143,6 +145,7 @@ impl<V> Clone for ReferenceTarget<V> {
         match self {
             ReferenceTarget::Owned(cell) => ReferenceTarget::Owned(Arc::clone(cell)),
             ReferenceTarget::Cycle(cell) => ReferenceTarget::Cycle(Weak::clone(cell)),
+            ReferenceTarget::Shared(cell) => ReferenceTarget::Shared(Weak::clone(cell)),
         }
     }
 }
@@ -151,17 +154,19 @@ impl<V> ReferenceTarget<V> {
     pub(crate) fn get(&self) -> TargetValidators<'_, V> {
         match self {
             ReferenceTarget::Owned(cell) => TargetValidators::Borrowed(expect_initialized(cell)),
-            ReferenceTarget::Cycle(cell) => TargetValidators::Upgraded(
-                cell.upgrade()
-                    .expect("a schema outlives the references back into it"),
-            ),
+            ReferenceTarget::Cycle(cell) | ReferenceTarget::Shared(cell) => {
+                TargetValidators::Upgraded(
+                    cell.upgrade()
+                        .expect("the tree outlives the references into it"),
+                )
+            }
         }
     }
 
     /// How to mark what the target evaluates when `marking` applies to the reference.
     pub(crate) fn marking(&self, marking: Marking) -> Marking {
         match self {
-            ReferenceTarget::Owned(_) => marking.below(),
+            ReferenceTarget::Owned(_) | ReferenceTarget::Shared(_) => marking.below(),
             ReferenceTarget::Cycle(_) => Marking::Cycle,
         }
     }
@@ -170,7 +175,7 @@ impl<V> ReferenceTarget<V> {
     pub(crate) fn is_shared(&self) -> bool {
         match self {
             ReferenceTarget::Owned(cell) => Arc::strong_count(cell) + Arc::weak_count(cell) > 1,
-            ReferenceTarget::Cycle(_) => true,
+            ReferenceTarget::Cycle(_) | ReferenceTarget::Shared(_) => true,
         }
     }
 }
