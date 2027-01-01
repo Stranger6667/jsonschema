@@ -7,7 +7,7 @@
     clippy::must_use_candidate
 )]
 
-use std::cmp::Ordering;
+use std::{borrow::Cow, cmp::Ordering};
 
 use num_traits::ToPrimitive;
 
@@ -112,7 +112,14 @@ fn rounded<N: JsonNumber>(value: &N) -> f64 {
 
 /// The order of `value` and the number written in `text`.
 fn compare_to_text<N: JsonNumber>(value: &N, text: &str) -> Ordering {
-    let digits = value.written_digits().unwrap_or_else(|| value.as_str());
+    let digits = value
+        .written_digits()
+        .unwrap_or_else(|| match value.as_f64() {
+            Some(float) if float.abs() >= MAX_SAFE_INTEGER as f64 => {
+                Cow::Owned(format!("{float:.0}"))
+            }
+            _ => value.as_str(),
+        });
     decimal::compare(&digits, text)
 }
 
@@ -365,10 +372,8 @@ pub(crate) const MAX_SAFE_INTEGER: u64 = 1u64 << 53;
 /// `22734393525036408.0` prints as `2.273439352503641e16`. Those keep their exact digits.
 #[cfg(any(feature = "pyo3", feature = "magnus"))]
 pub(crate) fn number_from_f64(value: f64) -> Option<serde_json::Number> {
-    #[cfg(feature = "arbitrary-precision")]
-    if value.fract() == 0.0 && value.abs() >= MAX_SAFE_INTEGER as f64 {
-        let integer = <num_bigint::BigInt as num_traits::FromPrimitive>::from_f64(value)?;
-        return format!("{integer}.0").parse().ok();
+    if crate::serde_number::KEEPS_TEXT && value.abs() >= MAX_SAFE_INTEGER as f64 {
+        return format!("{value:.1}").parse().ok();
     }
     serde_json::Number::from_f64(value)
 }

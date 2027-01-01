@@ -103,6 +103,7 @@
 - Strings in other encodings than UTF-8 read as UTF-8 in `Magnus` validators.
 - Error for arrays and hashes nested exactly to the depth limit in `Magnus` validators.
 - Numbers past `f64` range read as `0` in `Pyo3` and `Magnus` validators without the `arbitrary-precision` feature.
+- Floats from 2^53 up not equal to the integer they hold in `Pyo3` and `Magnus` validators when another crate in the build enables `serde_json/arbitrary_precision` while the `arbitrary-precision` feature is off.
 
 #### References
 

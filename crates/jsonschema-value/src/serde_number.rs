@@ -9,7 +9,7 @@ use crate::{
 
 /// Whether `serde_json` keeps numbers as text, which any crate in the build can turn on. Otherwise
 /// a number is a plain `u64`, `i64` or `f64`, with nothing to drop.
-const KEEPS_TEXT: bool = std::mem::needs_drop::<serde_json::Number>();
+pub(crate) const KEEPS_TEXT: bool = std::mem::needs_drop::<serde_json::Number>();
 
 macro_rules! impl_json_number {
     ($ty:ty) => {
