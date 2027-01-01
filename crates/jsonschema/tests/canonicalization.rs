@@ -9016,6 +9016,25 @@ fn hash_ignores_the_definition_map() {
     });
     "an entry beside a reference it does not read"
 )]
+#[test_case(
+    &json!({"type": "object", "required": ["z"]}),
+    &json!({"$defs": {"text": {"type": "string", "minLength": 1}}, "anyOf": [
+        {"type": "object", "properties": {"a": {"$ref": "#/$defs/text"}}},
+        {"type": "object", "properties": {"a": {"anyOf": [{"type": "string", "minLength": 1}, {"$ref": "#/$defs/text"}]}, "b": {"type": "null"}}}
+    ]}),
+    &json!({"$defs": {"text": {"type": "string", "minLength": 1}}, "type": "object", "required": ["z"], "properties": {"a": {"$ref": "#/$defs/text"}}});
+    "an alternative covered by one with a reference to the same values"
+)]
+#[test_case(
+    &json!({"type": "object", "required": ["z"]}),
+    &json!({"$defs": {"text": {"type": "string", "minLength": 1}}, "anyOf": [
+        {"type": "object", "properties": {"a": {"$ref": "#/$defs/text"}}},
+        {"type": "object", "properties": {"a": {"anyOf": [{"type": "string", "minLength": 1}, {"$ref": "#/$defs/text"}]}, "b": {"type": "null"}}},
+        {"type": "object", "properties": {"a": {"anyOf": [{"type": "string", "minLength": 1}, {"$ref": "#/$defs/text"}]}, "c": {"type": "null"}}}
+    ]}),
+    &json!({"$defs": {"text": {"type": "string", "minLength": 1}}, "type": "object", "required": ["z"], "properties": {"a": {"$ref": "#/$defs/text"}}});
+    "two alternatives covered by one with a reference to the same values"
+)]
 fn intersect_simplifies(left: &Value, right: &Value, expected: &Value) {
     let left = canonicalize(left).expect("canonicalizes");
     let right = canonicalize(right).expect("canonicalizes");

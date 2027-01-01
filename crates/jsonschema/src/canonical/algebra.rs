@@ -2444,13 +2444,39 @@ fn keys_apart<'leaf, T: PartialEq>(
 ///       ]  =>  unchanged: {"a": 0, "b": null, "c": 0} matches the second branch alone
 /// ```
 fn each_leaf_narrows_its_own_key(leaves: &[ObjectLeaf], ctx: &CanonicalizationContext) -> bool {
-    let Some(shared) = shared_leaf(leaves) else {
+    let [first, second, ..] = leaves else {
         return false;
     };
+    if !leaves.iter().all(|leaf| {
+        leaf.violations.is_empty()
+            && leaf.sizes == first.sizes
+            && leaf.property_names == first.property_names
+            && leaf.pattern_properties == first.pattern_properties
+            && leaf.additional == first.additional
+    }) {
+        return false;
+    }
+    // Two such leaves differ at the two keys they narrow. A key comes twice at most, so a fifth
+    // one means a third key.
+    let mut apart: Vec<_> = differing_keys(first, second).take(5).collect();
+    apart.sort_unstable();
+    apart.dedup();
+    apart.len() == 2
+        && apart
+            .into_iter()
+            .any(|key| each_leaf_narrows(leaves, &with_key_of(first, second, key), ctx))
+}
+
+/// Whether each leaf is `shared` narrowed at a key of its own.
+fn each_leaf_narrows(
+    leaves: &[ObjectLeaf],
+    shared: &ObjectLeaf,
+    ctx: &CanonicalizationContext,
+) -> bool {
     let mut named: AHashSet<&str> = AHashSet::with_capacity(shared.properties.len());
     if !leaves.iter().all(|leaf| {
-        sole_differing_key(leaf, &shared)
-            .is_some_and(|key| named.insert(key) && narrows_at(leaf, &shared, key, ctx))
+        sole_differing_key(leaf, shared)
+            .is_some_and(|key| named.insert(key) && narrows_at(leaf, shared, key, ctx))
     }) {
         return false;
     }
@@ -2469,45 +2495,26 @@ fn each_leaf_narrows_its_own_key(leaves: &[ObjectLeaf], ctx: &CanonicalizationCo
             || (shared.additional.is_none() && shared.property_names.is_none()))
 }
 
-/// The leaf that each of `leaves` would narrow at a key of its own. Two of them then differ at the
-/// two keys they narrow, and a third agrees with the second at the key the first narrows.
-fn shared_leaf(leaves: &[ObjectLeaf]) -> Option<ObjectLeaf> {
-    let [first, second, third, ..] = leaves else {
-        return None;
-    };
-    if !leaves.iter().all(|leaf| {
-        leaf.violations.is_empty()
-            && leaf.sizes == first.sizes
-            && leaf.property_names == first.property_names
-            && leaf.pattern_properties == first.pattern_properties
-            && leaf.additional == first.additional
-    }) {
-        return None;
-    }
-    let apart: Vec<_> = differing_keys(second, third).take(3).collect();
-    let mut narrowed = differing_keys(first, second).filter(|key| !apart.contains(key));
-    let key = narrowed.next()?;
-    if narrowed.any(|other| other != key) {
-        return None;
-    }
-    let mut shared = first.clone();
-    match second.properties.get(key) {
+/// `leaf` with what `other` says about `key`.
+fn with_key_of(leaf: &ObjectLeaf, other: &ObjectLeaf, key: &Arc<str>) -> ObjectLeaf {
+    let mut leaf = leaf.clone();
+    match other.properties.get(key) {
         Some(entry) => {
-            shared.properties.insert(Arc::clone(key), entry.clone());
+            leaf.properties.insert(Arc::clone(key), entry.clone());
         }
         None => {
-            shared.properties.remove(key);
+            leaf.properties.remove(key);
         }
     }
     match (
-        shared.required.binary_search(key),
-        second.required.binary_search(key),
+        leaf.required.binary_search(key),
+        other.required.binary_search(key),
     ) {
-        (Ok(position), Err(_)) => shared.required = without_key(&shared.required, position),
-        (Err(position), Ok(_)) => shared.required = with_key(&shared.required, position, key),
+        (Ok(position), Err(_)) => leaf.required = without_key(&leaf.required, position),
+        (Err(position), Ok(_)) => leaf.required = with_key(&leaf.required, position, key),
         _ => {}
     }
-    Some(shared)
+    leaf
 }
 
 /// Whether `leaf`, differing from `shared` at `key` alone, accepts only what `shared` does there,
@@ -2531,9 +2538,12 @@ fn narrows_at(
         return requires(leaf) && !requires(shared);
     }
     // The widening pass compares entries as written, without reading `$ref` targets. An entry that
-    // is narrower only through a target is not one it leaves alone.
+    // is narrower only through a target is not one it leaves alone. The other passes do read targets,
+    // and through them an entry written narrower may accept every value of the shared one.
     let written = ctx.reading_no_targets();
-    holds_exactly(written, || intersect(own.clone(), wider, written) == own)
+    holds_exactly(written, || {
+        intersect(own.clone(), wider.clone(), written) == own
+    }) && holds_exactly(ctx, || intersect(wider.clone(), own, ctx) != wider)
 }
 
 /// Whether the schema accepts some value, as far as its own form or that of its target says. Any
