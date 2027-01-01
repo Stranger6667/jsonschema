@@ -1219,7 +1219,7 @@
   {
     "description": "oneOf over a member past this build's integers and the integers cannot express the overlap",
     "schema": {"oneOf": [{"enum": [1e300]}, {"type": "integer"}]},
-    "expected": {"oneOf": [{"enum": [1e300]}, {"type": "integer"}]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "oneOf": [{"type": "integer"}, {"const": 1e300}]},
     "expected_arbitrary_precision": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "anyOf": [
@@ -3088,9 +3088,9 @@
     ]
   },
   {
-    "description": "a oneOf whose branch has no negation keeps the allOf of references in it",
+    "description": "a oneOf whose branch has no negation stays a oneOf of the simplified branches",
     "schema": {"oneOf": [{"allOf": [{"$ref": "#/$defs/tuple"}, {"$ref": "#/$defs/short"}]}, {"type": "array", "minItems": 2}], "$defs": {"tuple": {"type": "array", "prefixItems": [{}], "items": {"type": "string"}}, "short": {"type": "array", "maxItems": 4}}},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "oneOf": [{"type": "array", "minItems": 2}, {"allOf": [{"$ref": "#/$defs/short"}, {"$ref": "#/$defs/tuple"}]}], "$defs": {"short": {"type": "array", "maxItems": 4}, "tuple": {"type": "array", "prefixItems": [true], "items": {"type": "string"}}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "oneOf": [{"type": "array", "prefixItems": [true], "items": {"type": "string"}, "maxItems": 4}, {"type": "array", "minItems": 2}]},
     "tests": [
       {"data": [], "valid": true},
       {"data": [1], "valid": true},
@@ -3188,6 +3188,21 @@
       {"data": {"c": null, "e": 1, "f": 1, "g": 1}, "valid": false},
       {"data": {"c": null, "e": 1, "x": 1, "g": 1}, "valid": true},
       {"data": {"c": null, "e": 1, "f": 1, "d": 1}, "valid": true}
+    ]
+  },
+  {
+    "description": "a oneOf whose shared array has no negation stays a oneOf, without a branch that accepts nothing",
+    "schemas": [
+      {"oneOf": [{"enum": [[1], 2]}, {"enum": [[1], 3]}]},
+      {"oneOf": [{"enum": [3, [1]]}, false, {"enum": [2, [1]]}]}
+    ],
+    "kind": "one_of",
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "oneOf": [{"enum": [2, [1]]}, {"enum": [3, [1]]}]},
+    "tests": [
+      {"data": 2, "valid": true},
+      {"data": 3, "valid": true},
+      {"data": [1], "valid": false},
+      {"data": 1, "valid": false}
     ]
   }
 ]

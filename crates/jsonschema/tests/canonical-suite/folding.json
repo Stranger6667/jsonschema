@@ -604,12 +604,11 @@
     ]
   },
   {
-    "description": "ir: a not whose body simplifies to a value negation cannot express keeps the original body",
+    "description": "ir: a not whose body simplifies to a value negation cannot express excludes that value",
     "schema": {"$defs": {"o": {"type": "object", "properties": {"a": {"type": "integer"}}}}, "not": {"allOf": [{"const": {"a": 0}}, {"$ref": "#/$defs/o"}]}},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "$defs": {"o": {"type": "object", "properties": {"a": {"type": "integer"}}}},
-      "not": {"allOf": [{"const": {"a": 0}}, {"$ref": "#/$defs/o"}]}
+      "not": {"const": {"a": 0}}
     },
     "tests": [
       {"data": {"a": 0}, "valid": false},

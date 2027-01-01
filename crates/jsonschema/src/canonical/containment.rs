@@ -664,11 +664,10 @@ impl Replacement for ReadTargets<'_> {
     // fits its allowance.
     fn not(&self, body: Schema) -> Schema {
         let negation = self.ctx.definitions().and_then(|definitions| {
-            let ((negation, inexact), outgrew) = self.ctx.capped(NEGATED_TARGET_BUDGET, || {
-                self.ctx
-                    .probe(|| negate::negate_in_place(&body, definitions, self.ctx))
+            let (negation, outgrew) = self.ctx.capped(NEGATED_TARGET_BUDGET, || {
+                negate::negate_in_place(&body, definitions, self.ctx)
             });
-            negation.filter(|_| !inexact && !outgrew)
+            (!outgrew).then_some(negation)
         });
         negation.unwrap_or_else(|| Schema::new(SchemaKind::Not(body)))
     }
@@ -704,16 +703,12 @@ impl Replacement for ReadTargets<'_> {
     // Branches that were pointers exclude each other as the copies of their targets do. A pointer
     // left in place keeps the `oneOf` as written.
     fn one_of(&self, branches: Vec<Schema>) -> Schema {
-        let expanded = match self.ctx.definitions() {
+        match self.ctx.definitions() {
             Some(definitions) if !branches.iter().any(Schema::contains_reference) => {
-                let (expanded, inexact) = self
-                    .ctx
-                    .probe(|| algebra::concrete_one_of(branches.clone(), definitions, self.ctx));
-                expanded.filter(|_| !inexact)
+                algebra::concrete_one_of(branches, definitions, self.ctx)
             }
-            _ => None,
-        };
-        expanded.unwrap_or_else(|| Schema::new(SchemaKind::OneOf(branches)))
+            _ => Schema::new(SchemaKind::OneOf(branches)),
+        }
     }
 
     // A keyword that was a pointer merges into the leaf as the copy of its target does; the union

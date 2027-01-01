@@ -63,22 +63,53 @@ enum Resolution<'a> {
 /// or nothing at all.
 #[derive(Clone, Copy)]
 enum Inexpressible {
+    /// The node keeps its negation symbolic under `Not`, and so does a branch of a union or a
+    /// `oneOf` that has no structural negation, whatever its keywords.
+    KeepEveryBranch,
     /// The node keeps its negation symbolic under `Not`.
     KeepUnderNot,
     /// The walk declines, so nothing it returns depends on which targets are already known.
     Decline,
 }
 
-/// The negation of a node, taking that node's place inside the document being canonicalized, or
-/// `None` when the IR cannot express it. Negation has no safe default direction, so every arm is
-/// exact or declines.
+/// The negation of a node, taking that node's place inside the document being canonicalized. What
+/// the IR cannot express exactly stays under `Not`, as the document writes it.
+/// ```text
+/// e.g.  {"not": {"anyOf": [{"const": [1]}, {"type": "string"}]}}
+///       =>  allOf: [<non-string types>, {"not": {"const": [1]}}]
+/// ```
+pub(crate) fn negate_in_place(
+    schema: &Schema,
+    definitions: &DefinitionMap,
+    ctx: &CanonicalizationContext,
+) -> Schema {
+    let (negation, inexact) =
+        ctx.probe(|| negate_with(schema, definitions, Inexpressible::KeepEveryBranch, ctx));
+    negation
+        .filter(|_| !inexact)
+        .unwrap_or_else(|| Schema::new(SchemaKind::Not(schema.clone())))
+}
+
+/// [`negate_in_place`], or `None` where the IR cannot express the negation: an operation that needs
+/// to read the result gains nothing from the node under `Not`.
+pub(crate) fn negate_if_expressible(
+    schema: &Schema,
+    definitions: &DefinitionMap,
+    ctx: &CanonicalizationContext,
+) -> Option<Schema> {
+    negate_with(schema, definitions, Inexpressible::KeepUnderNot, ctx)
+}
+
+/// The negation of a node, where negation has no safe default direction, so every arm is exact or
+/// does what `inexpressible` says.
 ///
 /// A walk reaching every target it needs through `definitions` inlines their negations; one that
 /// cannot keeps the node symbolic, resolving each target only whole, so the form follows the
 /// document's reference graph and not the order its targets were canonicalized in.
-pub(crate) fn negate_in_place(
+fn negate_with(
     schema: &Schema,
     definitions: &DefinitionMap,
+    inexpressible: Inexpressible,
     ctx: &CanonicalizationContext,
 ) -> Option<Schema> {
     if let Some(negation) = negate_resolving(schema, definitions, ctx) {
@@ -90,7 +121,7 @@ pub(crate) fn negate_in_place(
         in_place_cycles: AHashSet::new(),
         active: Vec::new(),
         budget: RESOLUTION_BUDGET,
-        inexpressible: Inexpressible::KeepUnderNot,
+        inexpressible,
         resolution: Resolution::Whole(definitions),
     };
     negate_within(schema, &mut walk, ctx)
@@ -164,9 +195,23 @@ pub(crate) fn union_width(schema: &Schema) -> usize {
 /// The exact `Not` re-wrap of a node the walk cannot open, for a walk that accepts one.
 fn keep_under_not(schema: &Schema, walk: &NegationWalk<'_>) -> Option<Schema> {
     match walk.inexpressible {
-        Inexpressible::KeepUnderNot => Some(Schema::new(SchemaKind::Not(schema.clone()))),
+        Inexpressible::KeepEveryBranch | Inexpressible::KeepUnderNot => {
+            Some(Schema::new(SchemaKind::Not(schema.clone())))
+        }
         Inexpressible::Decline => None,
     }
+}
+
+/// The negation of a branch that the negations of its siblings are intersected with.
+fn negate_branch(
+    branch: &Schema,
+    walk: &mut NegationWalk<'_>,
+    ctx: &CanonicalizationContext,
+) -> Option<Schema> {
+    negate_within(branch, walk, ctx).or_else(|| match walk.inexpressible {
+        Inexpressible::KeepEveryBranch => keep_symbolic(branch),
+        Inexpressible::KeepUnderNot | Inexpressible::Decline => None,
+    })
 }
 
 /// Whether the node reads a target that reads itself back on the same instance. What such a target
@@ -216,7 +261,7 @@ fn negate_within(
         SchemaKind::AnyOf(branches) => {
             let mut result = Schema::truthy();
             for branch in branches.as_slice() {
-                result = algebra::intersect(result, negate_within(branch, walk, ctx)?, ctx);
+                result = algebra::intersect(result, negate_branch(branch, walk, ctx)?, ctx);
                 if union_width(&result) > UNION_WIDTH_BUDGET {
                     return keep_symbolic(schema);
                 }
@@ -298,7 +343,7 @@ fn negate_one_of(
     let mut matched_by_none = Schema::truthy();
     for branch in branches {
         matched_by_none =
-            algebra::intersect(matched_by_none, negate_within(branch, walk, ctx)?, ctx);
+            algebra::intersect(matched_by_none, negate_branch(branch, walk, ctx)?, ctx);
         if union_width(&matched_by_none) > UNION_WIDTH_BUDGET {
             return keep_symbolic(schema);
         }
@@ -1200,8 +1245,7 @@ mod tests {
                 }
             }
             let schema = Schema::new(SchemaKind::MultiType(set));
-            let negation = negate_in_place(&schema, &DefinitionMap::new(), &ctx)
-                .expect("expressible negation");
+            let negation = negate_in_place(&schema, &DefinitionMap::new(), &ctx);
             for value in &representatives() {
                 assert_ne!(
                     accepts(set, value),
@@ -1216,14 +1260,12 @@ mod tests {
     fn boolean_schemas_negate_to_each_other() {
         let ctx = context();
         assert!(matches!(
-            negate_in_place(&Schema::truthy(), &DefinitionMap::new(), &ctx)
-                .map(|s| s.kind().clone()),
-            Some(SchemaKind::False)
+            negate_in_place(&Schema::truthy(), &DefinitionMap::new(), &ctx).kind(),
+            &SchemaKind::False
         ));
         assert!(matches!(
-            negate_in_place(&Schema::falsy(), &DefinitionMap::new(), &ctx)
-                .map(|s| s.kind().clone()),
-            Some(SchemaKind::True)
+            negate_in_place(&Schema::falsy(), &DefinitionMap::new(), &ctx).kind(),
+            &SchemaKind::True
         ));
     }
 }

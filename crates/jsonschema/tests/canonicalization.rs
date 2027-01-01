@@ -357,12 +357,6 @@ fn a_custom_meta_schema_with_other_vocabularies_stays_raw(vocabulary: &Value, sc
     "an unmodeled branch names the branch"
 )]
 #[test_case(
-    &json!({"properties": {"a": {"oneOf": [{"const": [1]}, {"type": "array"}]}}}),
-    RawReason::Unmodeled,
-    Some("/properties/a");
-    "a oneOf whose shared values cannot be excluded names its node"
-)]
-#[test_case(
     &json!({"allOf": [
         {"additionalProperties": {"type": "string"}, "patternProperties": {"^a": {"minLength": 2}}},
         {"additionalProperties": {"type": "string"}, "patternProperties": {"^b": {"maxLength": 5}}}
@@ -395,15 +389,6 @@ fn a_custom_meta_schema_with_other_vocabularies_stays_raw(vocabulary: &Value, sc
     RawReason::Unmodeled,
     Some("/properties/a");
     "a node the run rewrote names itself, not the rewrite"
-)]
-#[test_case(
-    &json!({"oneOf": [
-        {"patternProperties": {"^a": {"type": "integer"}}},
-        {"properties": {"a1": {"type": "number"}}, "additionalProperties": {"type": "string"}}
-    ]}),
-    RawReason::InexactIntersection,
-    None;
-    "a oneOf whose shared values the form cannot write exactly"
 )]
 // Read as the document reads numbers, `k` accepts nothing and so does the resource. Read as Draft 4
 // does, `k` accepts `1.0`, and the two objects need an intersection the form cannot write.
@@ -8812,15 +8797,25 @@ fn definition_looks_up_one_target() {
     assert_eq!(schema.definition("#/$defs/absent"), None);
 }
 
-// The two objects of the `oneOf` share values the form cannot write, so the document keeps the
-// pointer it would otherwise read as accepting everything.
+// Read as accepting everything, the pointer leaves two objects whose shared values the form cannot
+// write, so the document keeps it.
 #[test]
 fn a_definition_naming_only_itself_has_no_known_satisfiability() {
     let schema = canonicalize(&json!({
-        "oneOf": [
-            {"$ref": "#/$defs/loop"},
-            {"patternProperties": {"^a": {"type": "integer"}}},
-            {"properties": {"a1": {"type": "number"}}, "additionalProperties": {"type": "string"}}
+        "allOf": [
+            {"oneOf": [
+                {"$ref": "#/$defs/loop"},
+                {"not": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                    "patternProperties": {"^a": {"minLength": 2}}
+                }}
+            ]},
+            {
+                "type": "object",
+                "additionalProperties": {"type": "string"},
+                "patternProperties": {"^b": {"maxLength": 5}}
+            }
         ],
         "$defs": {"loop": {"$ref": "#/$defs/loop"}}
     }))

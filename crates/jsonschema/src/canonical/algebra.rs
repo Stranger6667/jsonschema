@@ -523,7 +523,7 @@ fn without_disjoint_branches(
     if shared.len() == branches.as_slice().len() {
         return None;
     }
-    let negation = negate::negate_in_place(&union(shared, ctx), definitions, ctx)?;
+    let negation = negate::negate_if_expressible(&union(shared, ctx), definitions, ctx)?;
     Some(intersect(schema.clone(), negation, ctx))
 }
 
@@ -796,7 +796,7 @@ fn partition_by_multiplicity(branches: &[Schema]) -> (Vec<Schema>, Vec<Schema>) 
 }
 
 /// The schema accepting every value exactly one of the `branches` accepts (`oneOf`), in normal
-/// form. `None` when the exclusivity has no exact encoding, keeping the document raw.
+/// form.
 ///
 /// A reference is opaque to intersection and negation, so a branch holding one keeps the
 /// exclusivity symbolic instead of expanding it; the rest take [`concrete_one_of`]. `pending`
@@ -807,7 +807,7 @@ pub(crate) fn one_of(
     finished: &DefinitionMap,
     pending: &mut Vec<Vec<Schema>>,
     ctx: &CanonicalizationContext,
-) -> Option<Schema> {
+) -> Schema {
     if !branches.iter().any(Schema::contains_reference) {
         return concrete_one_of(branches, definitions, ctx);
     }
@@ -820,32 +820,16 @@ pub(crate) fn one_of(
     let (duplicates, singles) = partition_by_multiplicity(&branches);
     if !duplicates.is_empty() {
         if singles.is_empty() {
-            return Some(Schema::falsy());
+            return Schema::falsy();
         }
-        let mut negations = Vec::with_capacity(duplicates.len());
-        for duplicate in &duplicates {
-            // All or nothing: dropping a duplicate whose exclusion is never restated is unsound.
-            let Some(negation) = negate::negate_in_place(duplicate, definitions, ctx) else {
-                negations.clear();
-                break;
-            };
-            negations.push(negation);
-        }
-        if negations.len() == duplicates.len() {
-            // The remaining branches go through `one_of` again instead of into a `OneOf` here: the
-            // duplicates may have held the only references, and a reference-free remainder must
-            // take the concrete route or it emits a form that canonicalizes to something else.
-            let mut result = one_of(singles, definitions, finished, pending, ctx)?;
-            for negation in negations {
-                result = intersect(result, negation, ctx);
-            }
-            return Some(result);
-        }
-    }
-
-    // A lone branch is itself; a one-element `OneOf` would emit as `{"oneOf": [X]}` instead of `X`.
-    if branches.len() == 1 {
-        return branches.pop();
+        // The remaining branches go through `one_of` again instead of into a `OneOf` here: the
+        // duplicates may have held the only references, and a reference-free remainder must take
+        // the concrete route or it emits a form that canonicalizes to something else.
+        let remaining = one_of(singles, definitions, finished, pending, ctx);
+        return duplicates.iter().fold(remaining, |result, duplicate| {
+            let negation = negate::negate_in_place(duplicate, definitions, ctx);
+            intersect(result, negation, ctx)
+        });
     }
     debug_assert!(
         branches.windows(2).all(|pair| pair[0] <= pair[1]),
@@ -872,7 +856,7 @@ pub(crate) fn one_of(
                 target
             };
             if targets_are_disjoint(&branches, &targets, &resolve, ctx) {
-                return Some(union(branches, ctx));
+                return union(branches, ctx);
             }
             if awaits_nested.get() {
                 pending.push(branches.clone());
@@ -882,7 +866,16 @@ pub(crate) fn one_of(
         None if awaits_body => pending.push(branches.clone()),
         None => {}
     }
-    Some(Schema::new(SchemaKind::OneOf(branches)))
+    as_one_of(branches)
+}
+
+/// The `oneOf` of these branches as written. A lone branch is itself, or the result would emit as
+/// `{"oneOf": [X]}` instead of `X`.
+fn as_one_of(mut branches: Vec<Schema>) -> Schema {
+    if branches.len() == 1 {
+        return branches.remove(0);
+    }
+    Schema::new(SchemaKind::OneOf(branches))
 }
 
 /// Whether a `oneOf` over these branches simplifies to `anyOf` once every body they name is known.
@@ -1150,15 +1143,17 @@ fn value_types(values: &[CanonicalJson]) -> JsonTypeSet {
 
 /// [`one_of`] over branches none of which holds a reference: some branch matches and no two-branch
 /// overlap does, so only the overlaps need negations; a branch overlapping nothing is never
-/// negated. `None` when an overlap's negation is inexpressible.
+/// negated. What cannot be written out exactly, or within the allowance, stays a `oneOf`.
 pub(crate) fn concrete_one_of(
     mut branches: Vec<Schema>,
     definitions: &DefinitionMap,
     ctx: &CanonicalizationContext,
-) -> Option<Schema> {
+) -> Schema {
+    // A branch accepting nothing can never be the single match.
+    branches.retain(|branch| !matches!(branch.kind(), SchemaKind::False));
     // Sorted, so every branch order of a `oneOf` expands, or stays as written, the same way.
     branches.sort();
-    let as_one_of = branches.clone();
+    let as_written = branches.clone();
     // Bounded: branches sharing a wide region take an expansion whose cost has nothing to do with
     // the rest of the document, and spending the document's whole allowance on it leaves every
     // later node approximate. Out of allowance the `oneOf` keeps the form it was written in, which
@@ -1173,13 +1168,11 @@ pub(crate) fn concrete_one_of(
             }
         })
     });
-    if outgrew {
-        return Some(Schema::new(SchemaKind::OneOf(as_one_of)));
+    if outgrew || inexact {
+        as_one_of(as_written)
+    } else {
+        expanded
     }
-    if inexact {
-        ctx.record_inexact_intersection();
-    }
-    expanded
 }
 
 /// Intersections one `oneOf` expansion may take before the `oneOf` stays as written.
@@ -1190,20 +1183,24 @@ fn expand_exclusivity(
     branches: Vec<Schema>,
     definitions: &DefinitionMap,
     ctx: &CanonicalizationContext,
-) -> Option<Schema> {
-    let as_one_of = branches.clone();
+) -> Schema {
+    let as_written = branches.clone();
     let mut result = union(branches, ctx);
     // Branches sharing one region share it pair by pair, and removing it once is enough.
-    let mut overlaps = pairwise_overlaps(&as_one_of, ctx);
+    let mut overlaps = pairwise_overlaps(&as_written, ctx);
     overlaps.sort();
     overlaps.dedup();
     let mut removals = Vec::with_capacity(overlaps.len());
     for overlap in &overlaps {
         // Out of allowance the `oneOf` stays as written, whatever the remaining negations give.
         if ctx.outgrew_distribution() {
-            return Some(Schema::new(SchemaKind::OneOf(as_one_of)));
+            return as_one_of(as_written);
         }
-        removals.push(negate::negate_in_place(overlap, definitions, ctx)?);
+        // Kept under `not` beside every branch, a region with no negation outgrows the `oneOf`.
+        let Some(removal) = negate::negate_if_expressible(overlap, definitions, ctx) else {
+            return as_one_of(as_written);
+        };
+        removals.push(removal);
     }
     // Each round removes the shared region leaving the narrowest union, so how far the expansion
     // gets before the budget does not depend on the order the branches were written in.
@@ -1229,12 +1226,12 @@ fn expand_exclusivity(
         let Some((index, narrowed)) = narrowest
             .filter(|(_, narrowed)| negate::union_width(narrowed) <= negate::UNION_WIDTH_BUDGET)
         else {
-            return Some(Schema::new(SchemaKind::OneOf(as_one_of)));
+            return as_one_of(as_written);
         };
         removals.remove(index);
         result = narrowed;
     }
-    Some(result)
+    result
 }
 
 /// The JSON types no two of which share a value.
@@ -1298,8 +1295,7 @@ fn expand_exclusivity_by_type(
     branches: &[Schema],
     definitions: &DefinitionMap,
     ctx: &CanonicalizationContext,
-) -> Option<Schema> {
-    let as_written = || Some(Schema::new(SchemaKind::OneOf(branches.to_vec())));
+) -> Schema {
     let mut parts = Vec::new();
     for ty in DISJOINT_TYPES {
         let of_type = type_set_schema(JsonTypeSet::from(ty));
@@ -1312,13 +1308,13 @@ fn expand_exclusivity_by_type(
             parts.extend(narrowed.pop());
             continue;
         }
-        let expanded = expand_exclusivity(narrowed, definitions, ctx)?;
+        let expanded = expand_exclusivity(narrowed, definitions, ctx);
         if matches!(expanded.kind(), SchemaKind::OneOf(_)) {
-            return as_written();
+            return as_one_of(branches.to_vec());
         }
         parts.push(expanded);
     }
-    Some(union(parts, ctx))
+    union(parts, ctx)
 }
 
 /// Every region two branches share: the values repeating across finite-value branches packed as

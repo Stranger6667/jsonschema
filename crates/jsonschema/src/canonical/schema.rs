@@ -1173,8 +1173,9 @@ impl CanonicalSchema {
         // On the operation's own context, so the negation reads the same targets; the probe keeps
         // what it approximated deciding only itself. Sharing a document keeps `#` naming the root
         // both operands were read against.
-        let ((negation, inexact), unchecked) = ctx
-            .probe_unchecked(|| ctx.probe(|| negate::negate_in_place(removed, definitions, ctx)));
+        let ((negation, inexact), unchecked) = ctx.probe_unchecked(|| {
+            ctx.probe(|| negate::negate_if_expressible(removed, definitions, ctx))
+        });
         let negation = negation?;
         // Across documents, a negation naming `#` would name the wrong root on the side that did
         // not provide it.

@@ -55,7 +55,7 @@
     ]
   },
   {
-    "description": "a condition whose negation declines keeps a `if`/`then` document raw",
+    "description": "a condition whose negation declines stays under `not` in a `if`/`then`",
     "schema": {
       "$defs": {
         "d0": {"type": "object", "required": ["k0"]},
@@ -88,6 +88,7 @@
       "then": {"type": "string"}
     },
     "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$defs": {
         "d0": {"type": "object", "required": ["k0"]},
         "d1": {"type": "object", "required": ["k1"]},
@@ -102,9 +103,11 @@
         "d10": {"type": "object", "required": ["k10"]},
         "d11": {"type": "object", "required": ["k11"]}
       },
-      "if": {"oneOf": [
+      "anyOf": [{"type": "string"}, {"not": {"oneOf": [
           {"$ref": "#/$defs/d0"},
           {"$ref": "#/$defs/d1"},
+          {"$ref": "#/$defs/d10"},
+          {"$ref": "#/$defs/d11"},
           {"$ref": "#/$defs/d2"},
           {"$ref": "#/$defs/d3"},
           {"$ref": "#/$defs/d4"},
@@ -112,13 +115,9 @@
           {"$ref": "#/$defs/d6"},
           {"$ref": "#/$defs/d7"},
           {"$ref": "#/$defs/d8"},
-          {"$ref": "#/$defs/d9"},
-          {"$ref": "#/$defs/d10"},
-          {"$ref": "#/$defs/d11"}
-        ]},
-      "then": {"type": "string"}
+          {"$ref": "#/$defs/d9"}
+        ]}}]
     },
-    "kind": "raw",
     "tests": [
       {"data": "x"},
       {"data": {"k0": 1}},
@@ -126,7 +125,7 @@
     ]
   },
   {
-    "description": "a condition whose negation declines keeps a `if`/`then`/`else` document raw",
+    "description": "a condition whose negation declines stays under `not` in a `if`/`then`/`else`",
     "schema": {
       "$defs": {
         "d0": {"type": "object", "required": ["k0"]},
@@ -160,6 +159,7 @@
       "else": {"type": "integer"}
     },
     "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$defs": {
         "d0": {"type": "object", "required": ["k0"]},
         "d1": {"type": "object", "required": ["k1"]},
@@ -174,9 +174,11 @@
         "d10": {"type": "object", "required": ["k10"]},
         "d11": {"type": "object", "required": ["k11"]}
       },
-      "if": {"oneOf": [
+      "allOf": [{"type": "integer"}, {"not": {"oneOf": [
           {"$ref": "#/$defs/d0"},
           {"$ref": "#/$defs/d1"},
+          {"$ref": "#/$defs/d10"},
+          {"$ref": "#/$defs/d11"},
           {"$ref": "#/$defs/d2"},
           {"$ref": "#/$defs/d3"},
           {"$ref": "#/$defs/d4"},
@@ -184,14 +186,9 @@
           {"$ref": "#/$defs/d6"},
           {"$ref": "#/$defs/d7"},
           {"$ref": "#/$defs/d8"},
-          {"$ref": "#/$defs/d9"},
-          {"$ref": "#/$defs/d10"},
-          {"$ref": "#/$defs/d11"}
-        ]},
-      "then": {"type": "string"},
-      "else": {"type": "integer"}
+          {"$ref": "#/$defs/d9"}
+        ]}}]
     },
-    "kind": "raw",
     "tests": [
       {"data": "x"},
       {"data": {"k0": 1}},
@@ -199,7 +196,7 @@
     ]
   },
   {
-    "description": "a repeated branch whose negation declines keeps the choice symbolic",
+    "description": "a repeated branch whose negation declines stays under `not` beside the other branch",
     "schema": {
       "$defs": {
         "d0": {"type": "object", "required": ["k0"]},
@@ -264,9 +261,9 @@
         "d10": {"type": "object", "required": ["k10"]},
         "d11": {"type": "object", "required": ["k11"]}
       },
-      "oneOf": [
+      "allOf": [
         {"type": "string"},
-        {"oneOf": [
+        {"not": {"oneOf": [
             {"$ref": "#/$defs/d0"},
             {"$ref": "#/$defs/d1"},
             {"$ref": "#/$defs/d10"},
@@ -279,21 +276,7 @@
             {"$ref": "#/$defs/d7"},
             {"$ref": "#/$defs/d8"},
             {"$ref": "#/$defs/d9"}
-          ]},
-        {"oneOf": [
-            {"$ref": "#/$defs/d0"},
-            {"$ref": "#/$defs/d1"},
-            {"$ref": "#/$defs/d10"},
-            {"$ref": "#/$defs/d11"},
-            {"$ref": "#/$defs/d2"},
-            {"$ref": "#/$defs/d3"},
-            {"$ref": "#/$defs/d4"},
-            {"$ref": "#/$defs/d5"},
-            {"$ref": "#/$defs/d6"},
-            {"$ref": "#/$defs/d7"},
-            {"$ref": "#/$defs/d8"},
-            {"$ref": "#/$defs/d9"}
-          ]}
+          ]}}
       ]
     },
     "tests": [
