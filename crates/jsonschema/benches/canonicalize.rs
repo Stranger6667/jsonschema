@@ -101,6 +101,22 @@ mod bench {
         json!({"$defs": defs, "type": "object", "properties": properties})
     }
 
+    // Each definition adds one property to the one after it.
+    fn chain_of_extended_definitions(levels: usize, closed: bool) -> Value {
+        let mut defs = Map::with_capacity(levels);
+        for i in 0..levels {
+            let mut level = json!({"properties": {format!("p{i}"): {"type": "integer"}}});
+            if i + 1 < levels {
+                level["allOf"] = json!([{"$ref": format!("#/$defs/level{}", i + 1)}]);
+            }
+            if closed {
+                level["unevaluatedProperties"] = json!(false);
+            }
+            defs.insert(format!("level{i}"), level);
+        }
+        json!({"$defs": defs, "$ref": "#/$defs/level0"})
+    }
+
     // The fixture is a Swagger document, not a schema; rooted at three API objects, canonicalize
     // reads its `definitions` instead of returning `true`.
     fn kubernetes_api_schema() -> Value {
@@ -332,6 +348,9 @@ mod bench {
             json!({"$defs": defs, "allOf": parts, "unevaluatedProperties": false})
         };
 
+        let extended_definitions = chain_of_extended_definitions(400, false);
+        let extended_closed_definitions = chain_of_extended_definitions(200, true);
+
         let wide_15_40 = wide(15, 40);
         let wide_8_200 = wide(8, 200);
 
@@ -375,6 +394,8 @@ mod bench {
                 "unevaluated_properties_over_shared_condition",
                 &unevaluated_properties_over_shared_condition,
             ),
+            ("extended_definitions", &extended_definitions),
+            ("extended_closed_definitions", &extended_closed_definitions),
             ("wide_15_40", &wide_15_40),
             ("wide_8_200", &wide_8_200),
             ("wide_numeric_grid", &wide_numeric_grid),
