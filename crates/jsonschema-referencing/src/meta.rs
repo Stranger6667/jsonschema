@@ -2,7 +2,7 @@
 use serde_json::Value;
 use std::sync::{Arc, LazyLock};
 
-use crate::Draft;
+use crate::{Draft, ResourceRef};
 
 macro_rules! schema {
     ($vis:vis $name:ident, $path:expr) => {
@@ -248,6 +248,11 @@ pub(crate) fn metas_for_draft(draft: Draft) -> &'static [(&'static str, &'static
 
 /// The draft whose bundled meta-schemas include the resource at `uri`.
 pub(crate) fn bundled_meta_schema_draft(uri: &str) -> Option<Draft> {
+    bundled_meta_schema(uri).map(|resource| resource.draft())
+}
+
+/// The bundled meta-schema at `uri`, with the draft it is a part of.
+pub(crate) fn bundled_meta_schema(uri: &str) -> Option<ResourceRef<'static>> {
     let draft = if let Some(rest) = uri.strip_prefix("https://json-schema.org/draft/") {
         if rest.starts_with("2020-12/") {
             Draft::Draft202012
@@ -269,10 +274,10 @@ pub(crate) fn bundled_meta_schema_draft(uri: &str) -> Option<Draft> {
     };
     metas_for_draft(draft)
         .iter()
-        .any(|(bundled, _)| {
+        .find(|(bundled, _)| {
             let bundled = bundled.strip_suffix('#').unwrap_or(bundled);
             uri.strip_prefix(bundled)
                 .is_some_and(|fragment| fragment.is_empty() || fragment.starts_with('#'))
         })
-        .then_some(draft)
+        .map(|(_, meta_schema)| ResourceRef::new(meta_schema, draft))
 }

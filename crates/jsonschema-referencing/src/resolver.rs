@@ -554,7 +554,9 @@ fn enter_openapi_schema_object<'r, 'f>(
     let Some(entered) = openapi::enter_schema_object(document.contents(), &decoded) else {
         return Ok(None);
     };
-    let draft = openapi::schema_draft(document.draft(), entered.contents);
+    let draft = openapi::schema_draft(document.draft(), entered.contents, |draft, schema| {
+        resolver.registry.detect_draft(draft, schema)
+    });
     let schema = ResourceRef::new(entered.contents, draft);
     // A call of `Resolver::in_subresource` here would stop its inlining at its other call site.
     let base_uri = match schema.id() {
