@@ -2,7 +2,6 @@
 use std::{
     borrow::Cow,
     cell::{Cell, OnceCell, RefCell},
-    cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
     mem,
     sync::{
@@ -19,6 +18,7 @@ use referencing::Draft;
 use crate::{
     canonical::{
         emptiness,
+        intersections::{Intersection, Intersections, SchemaPair},
         ir::{NodeSharing, Schema, StringFormat},
         schema::DefinitionMap,
     },
@@ -34,9 +34,6 @@ pub(crate) const ASSUMED_PAIRS: usize = 64;
 
 /// Two definition keys, `(inner, outer)`: a target and one a containment proof holds it inside.
 type TargetPair = (Arc<str>, Arc<str>);
-
-/// Past this many remembered pairs a run keeps recomputing rather than grow without end.
-const INTERSECTION_CACHE_CAPACITY: usize = 1 << 20;
 
 /// Past this many remembered nodes a run walks them again rather than grow without end.
 const UNCHECKABLE_CACHE_CAPACITY: usize = 1 << 16;
@@ -159,10 +156,10 @@ pub(crate) struct CanonicalizationContext {
     pattern_inclusions: RefCell<AHashMap<PatternPair, bool>>,
     /// An `allOf` over unions takes the product of their branches, which reaches the same pair
     /// of nodes many times.
-    intersections: RefCell<AHashMap<(Schema, Schema), Remembered>>,
+    intersections: RefCell<Intersections>,
     /// The intersections being computed. A union compares its branches by intersecting them, and a
     /// branch may be a `$ref` whose target leads back to a pair further up the stack.
-    unfinished: RefCell<AHashSet<(Schema, Schema)>>,
+    unfinished: RefCell<AHashSet<SchemaPair>>,
     /// The union each `oneOf` read so far accepts the same values as, or `None` where it has none.
     /// Kept like `intersections`: what an assumption decided is gone with it.
     one_of_unions: RefCell<AHashMap<Schema, Option<Schema>>>,
@@ -275,7 +272,7 @@ impl CanonicalizationContext {
             shared_regexes: None,
             pattern_lengths: RefCell::new(AHashMap::new()),
             pattern_inclusions: RefCell::new(AHashMap::new()),
-            intersections: RefCell::new(AHashMap::new()),
+            intersections: RefCell::default(),
             unfinished: RefCell::new(AHashSet::new()),
             one_of_unions: RefCell::new(AHashMap::new()),
             uncheckable_keywords: RefCell::new(AHashMap::new()),
@@ -957,8 +954,7 @@ impl CanonicalizationContext {
     /// could only approximate is recorded again here: a walk reading it is as approximate as the
     /// one that first took it.
     pub(crate) fn recall_intersection(&self, left: &Schema, right: &Schema) -> Option<Schema> {
-        let key = intersection_key(left.clone(), right.clone());
-        let remembered = self.intersections.borrow().get(&key).cloned()?;
+        let remembered = self.intersections.borrow_mut().recall(left, right)?;
         if remembered.inexact {
             self.record_inexact_intersection();
         }
@@ -976,12 +972,12 @@ impl CanonicalizationContext {
         right: &Schema,
         compute: impl FnOnce() -> T,
     ) -> Option<T> {
-        let key = intersection_key(left.clone(), right.clone());
-        if !self.unfinished.borrow_mut().insert(key.clone()) {
+        let pair = SchemaPair::of(left.clone(), right.clone());
+        if !self.unfinished.borrow_mut().insert(pair.clone()) {
             return None;
         }
         let computed = compute();
-        self.unfinished.borrow_mut().remove(&key);
+        self.unfinished.borrow_mut().remove(&pair);
         Some(computed)
     }
 
@@ -1004,17 +1000,15 @@ impl CanonicalizationContext {
         inexact: bool,
         unchecked: bool,
     ) {
-        let mut intersections = self.intersections.borrow_mut();
-        if intersections.len() < INTERSECTION_CACHE_CAPACITY {
-            intersections.insert(
-                intersection_key(left, right),
-                Remembered {
-                    result: result.clone(),
-                    inexact,
-                    unchecked,
-                },
-            );
-        }
+        self.intersections.borrow_mut().remember(
+            left,
+            right,
+            Intersection {
+                result: result.clone(),
+                inexact,
+                unchecked,
+            },
+        );
     }
 }
 
@@ -1025,15 +1019,6 @@ struct PatternPair {
     wide: Arc<str>,
 }
 
-/// One pair's intersection, beside whether the form could only approximate it and whether it rests
-/// on a keyword no checker covers.
-#[derive(Clone)]
-struct Remembered {
-    result: Schema,
-    inexact: bool,
-    unchecked: bool,
-}
-
 /// An assumption in force. Dropping it releases the assumption and what was remembered under it, on
 /// every way out of the proof.
 struct Held<'a> {
@@ -1041,9 +1026,9 @@ struct Held<'a> {
     /// Assumptions in force before this one.
     depth: usize,
     /// What the run remembered before this assumption, which holds without it.
-    outside: AHashMap<(Schema, Schema), Remembered>,
+    outside: Intersections,
     /// The intersections being computed when this assumption started, which hold without it.
-    unfinished: AHashSet<(Schema, Schema)>,
+    unfinished: AHashSet<SchemaPair>,
     /// The `oneOf` unions the run remembered before this assumption.
     outside_unions: AHashMap<Schema, Option<Schema>>,
     /// The nested proofs started before this assumption.
@@ -1063,14 +1048,6 @@ impl Drop for Held<'_> {
         *self.ctx.unfinished.borrow_mut() = mem::take(&mut self.unfinished);
         *self.ctx.one_of_unions.borrow_mut() = mem::take(&mut self.outside_unions);
         *self.ctx.attempted.borrow_mut() = mem::take(&mut self.attempted);
-    }
-}
-
-fn intersection_key(left: Schema, right: Schema) -> (Schema, Schema) {
-    match left.cached_hash().cmp(&right.cached_hash()) {
-        Ordering::Greater => (right, left),
-        Ordering::Equal if left > right => (right, left),
-        Ordering::Less | Ordering::Equal => (left, right),
     }
 }
 

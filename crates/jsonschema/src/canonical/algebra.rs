@@ -64,8 +64,7 @@ pub(crate) fn intersect(left: Schema, right: Schema, ctx: &CanonicalizationConte
         _ => {}
     }
     // A node reached from two places is a node the product will reach again, and returning from the
-    // first visit stops the whole subtree below it from being walked a second time. A node held
-    // nowhere else cannot come back, so remembering it would only cost the room.
+    // first visit stops the whole subtree below it from being walked a second time.
     if let Some(remembered) = ctx.recall_intersection(&left, &right) {
         return pointers.reshare(remembered);
     }
@@ -5901,9 +5900,6 @@ fn unreadable_reference(
 ) -> bool {
     if !schema.contains_reference() {
         return false;
-    }
-    if !schema.recurs() && !matches!(schema.kind(), SchemaKind::Reference(_)) {
-        return names_unreadable_target(schema, ctx, walk);
     }
     if let Some(known) = ctx.holds_unreadable(schema) {
         return known;

@@ -4,7 +4,7 @@
 use std::{
     cell::{Cell, RefCell},
     marker::PhantomData,
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
 use ahash::{AHashMap, AHashSet};
@@ -78,6 +78,40 @@ impl SchemaKind {
             | SchemaKind::String(_)
             | SchemaKind::MultiType(_)
             | SchemaKind::Reference(_) => true,
+        }
+    }
+
+    /// How many schemas, values and names this node lists itself, not counting what is below them.
+    pub(crate) fn own_entries(&self) -> usize {
+        match self {
+            SchemaKind::Object(leaf) => {
+                let leaf = leaf.get();
+                leaf.required.len()
+                    + leaf.properties.len()
+                    + leaf.pattern_properties.len()
+                    + leaf.violations.len()
+            }
+            SchemaKind::Array(leaf) => {
+                let leaf = leaf.get();
+                leaf.prefix.len() + leaf.contains.len()
+            }
+            SchemaKind::AllOf(branches) | SchemaKind::AnyOf(branches) => branches.as_slice().len(),
+            SchemaKind::OneOf(branches) => branches.len(),
+            SchemaKind::Enum(values) => values.as_slice().len(),
+            SchemaKind::String(leaf) => {
+                let leaf = leaf.get();
+                leaf.patterns.len() + leaf.excluded_patterns.len()
+            }
+            SchemaKind::Integer(_)
+            | SchemaKind::Number(_)
+            | SchemaKind::TypedGroup { .. }
+            | SchemaKind::Not(_)
+            | SchemaKind::True
+            | SchemaKind::False
+            | SchemaKind::Const(_)
+            | SchemaKind::MultiType(_)
+            | SchemaKind::Reference(_)
+            | SchemaKind::Raw(_) => 0,
         }
     }
 
@@ -218,11 +252,37 @@ struct EqualPairs {
     pairs: AHashSet<(usize, usize)>,
 }
 
+/// The nodes built while nodes are shared, each until its last holder drops it.
+#[derive(Default)]
+struct SharedNodes {
+    /// By the node's hash and the generation it is normal in.
+    nodes: AHashMap<(u64, u64), Weak<SchemaData>>,
+    /// How many entries were in use after the last sweep.
+    in_use: usize,
+}
+
+impl SharedNodes {
+    /// Entries a table may hold before its first sweep.
+    const UNSWEPT: usize = 256;
+
+    fn get(&self, key: (u64, u64)) -> Option<Schema> {
+        self.nodes.get(&key)?.upgrade().map(Schema)
+    }
+
+    fn insert(&mut self, key: (u64, u64), node: &Schema) {
+        // Sweeping each time the table doubles costs a constant share of the insertions.
+        if self.nodes.len() >= Self::UNSWEPT.max(self.in_use * 2) {
+            self.nodes.retain(|_, node| node.strong_count() > 0);
+            self.in_use = self.nodes.len();
+        }
+        self.nodes.insert(key, Arc::downgrade(&node.0));
+    }
+}
+
 thread_local! {
     /// How many [`NodeSharing`]s live on this thread.
     static SHARING: Cell<usize> = const { Cell::new(0) };
-    /// Each node built while nodes are shared, by its hash and the generation it is normal in.
-    static SHARED_NODES: RefCell<AHashMap<(u64, u64), Schema>> = RefCell::default();
+    static SHARED_NODES: RefCell<SharedNodes> = RefCell::default();
     static EQUAL_PAIRS: RefCell<EqualPairs> = RefCell::default();
 }
 
@@ -251,12 +311,12 @@ pub(super) fn node_for(data: SchemaData) -> Schema {
         return Schema(Arc::new(data));
     }
     let key = (data.hash, data.normal_in);
-    let known = SHARED_NODES.try_with(|nodes| nodes.borrow().get(&key).cloned());
+    let known = SHARED_NODES.try_with(|nodes| nodes.borrow().get(key));
     match known {
         Ok(Some(known)) if *known.kind() == data.kind => known,
         Ok(None) => {
             let node = Schema(Arc::new(data));
-            SHARED_NODES.with_borrow_mut(|nodes| nodes.insert(key, node.clone()));
+            SHARED_NODES.with_borrow_mut(|nodes| nodes.insert(key, &node));
             node
         }
         // Another schema with the same hash, or a thread that is ending.
