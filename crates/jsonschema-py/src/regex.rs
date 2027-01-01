@@ -14,6 +14,24 @@ fn parse_syntax(syntax: &str) -> PyResult<PatternSyntax> {
     }
 }
 
+// Compilation can already run the matcher for names declared by `properties`. Both stages
+// propagate callback errors through the same unwind boundary as validation.
+fn call_pattern<T>(run: impl FnOnce(Python<'_>) -> PyResult<T>) -> T {
+    jsonschema::json::call_python(|| Python::attach(run))
+        .unwrap_or_else(|error| std::panic::resume_unwind(Box::new(error)))
+}
+
+pub(crate) fn compile_pattern(compile: &Py<PyAny>, pattern: &str) -> impl Fn(&str) -> bool {
+    let search = call_pattern(|py| {
+        let search = compile.call1(py, (pattern,))?.getattr(py, "search")?;
+        if !search.bind(py).is_callable() {
+            return Err(PyTypeError::new_err("search must be callable"));
+        }
+        Ok(search)
+    });
+    move |text: &str| call_pattern(|py| Ok(!search.call1(py, (text,))?.is_none(py)))
+}
+
 /// A `pattern_options` argument resolved to a concrete engine.
 pub(crate) enum PyPatternOptions {
     Fancy(PatternOptions<FancyRegex>),

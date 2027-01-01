@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `ValidationOptions::with_pattern_compiler` for matching `pattern` and `patternProperties` with a custom engine.
+
 ### Performance
 
 #### Building a validator

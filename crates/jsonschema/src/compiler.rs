@@ -17,7 +17,7 @@ use crate::{
     node::{CompiledValidator, PendingSchemaNode, SchemaNode},
     options::{PatternCache, PatternEngineOptions, PatternSyntax, ValidationOptions},
     paths::{KeywordLocation, Location, LocationSegment},
-    regex::{Compiled, LazyRegex, PatternOptimization, SequenceMatcher},
+    regex::{Compiled, LazyRegex, PatternCompiler, PatternOptimization, SequenceMatcher},
     types::{JsonType, JsonTypeSet},
     Json, LazyInstance, SerdeJson, ValidationError, Validator, ValidatorMap,
 };
@@ -89,6 +89,7 @@ pub(crate) trait CompilationOptions<F: Json> {
     fn get_keyword_factory(&self, name: &str) -> Option<&Arc<dyn KeywordFactory<F>>>;
     fn get_format(&self, format: &str) -> Option<(&String, &CustomFormat)>;
     fn pattern_options(&self) -> PatternEngineOptions;
+    fn pattern_compiler(&self) -> Option<&PatternCompiler>;
     fn pattern_cache(&self) -> Option<&PatternCache>;
     fn email_options(&self) -> Option<&email_address::Options>;
 }
@@ -131,6 +132,10 @@ impl<R, F: Json> CompilationOptions<F> for ValidationOptions<'_, R, F> {
 
     fn pattern_options(&self) -> PatternEngineOptions {
         ValidationOptions::compiler_pattern_options(self)
+    }
+
+    fn pattern_compiler(&self) -> Option<&PatternCompiler> {
+        self.pattern_compiler.as_deref()
     }
 
     fn pattern_cache(&self) -> Option<&PatternCache> {
@@ -787,9 +792,10 @@ impl<'a, F: Json> Context<'a, F> {
         if let Some(entry) = self.shared.pattern_cache.borrow().get(pattern) {
             return Ok(Arc::clone(&entry.translated));
         }
-        let translated = match self.config.pattern_options().syntax() {
-            PatternSyntax::Ecma262 => Arc::from(self.config.pattern_options().translate(pattern)?),
-            PatternSyntax::Engine => Arc::from(pattern),
+        let translated = if self.ecma_262().is_some() {
+            Arc::from(self.config.pattern_options().translate(pattern)?)
+        } else {
+            Arc::from(pattern)
         };
         self.shared.pattern_cache.borrow_mut().insert(
             Arc::from(pattern),
@@ -1637,7 +1643,9 @@ impl<'a, F: Json> Context<'a, F> {
 
     /// `Some` when patterns are ECMA 262, which every engine-free matcher reads them as.
     pub(crate) fn ecma_262(&self) -> Option<()> {
-        (self.config.pattern_options().syntax() == PatternSyntax::Ecma262).then_some(())
+        (self.config.pattern_compiler().is_none()
+            && self.config.pattern_options().syntax() == PatternSyntax::Ecma262)
+            .then_some(())
     }
 
     /// The [`PatternOptimization`] that decides `pattern` without a regex, if any.
@@ -1663,7 +1671,9 @@ impl<'a, F: Json> Context<'a, F> {
 
         let options = self.config.pattern_options();
         let shared = self.config.pattern_cache();
-        let regex = if let Some(cached) = shared.and_then(|cache| cache.fancy(options, pattern)) {
+        let regex = if let Some(compile) = self.config.pattern_compiler() {
+            Arc::new(Compiled::Custom(compile(pattern).ok_or(())?))
+        } else if let Some(cached) = shared.and_then(|cache| cache.fancy(options, pattern)) {
             cached?
         } else {
             let (backtrack_limit, size_limit, dfa_size_limit) = match options {

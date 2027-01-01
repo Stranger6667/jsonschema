@@ -415,6 +415,33 @@ mod tests {
     }
 
     #[test]
+    fn custom_patterns_are_local_to_one_build() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let schema = json!({
+            "patternProperties": {"^x$": {"pattern": "^x$"}},
+            "unevaluatedProperties": false
+        });
+        let cache = crate::PatternCache::new();
+        let options = crate::options().with_pattern_cache(cache);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let custom = options.clone().with_pattern_compiler(move |pattern| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            (pattern == "^x$").then_some(|text: &str| text == "y")
+        });
+        let validator = custom.build(&schema).unwrap();
+        assert!(validator.is_valid(&json!({"y": "y"})));
+        assert!(!validator.is_valid(&json!({"y": "x"})));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(!options.build(&schema).unwrap().is_valid(&json!({"y": "y"})));
+        assert!(custom.build(&json!({"pattern": "other"})).is_err());
+    }
+
+    #[test]
     fn engine_syntax_retains_unicode_word_boundary() {
         let validator = crate::options()
             .with_pattern_options(PatternOptions::regex().syntax(PatternSyntax::Engine))
