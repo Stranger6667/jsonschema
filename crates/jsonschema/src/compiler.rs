@@ -1022,9 +1022,9 @@ impl<'a, F: Json> Context<'a, F> {
         !reaches_uncompiled
     }
 
-    /// Whether the node compiling now may own `cached`.
-    fn may_own(&self, cached: &CachedNode<F>) -> bool {
-        cached.is_final || cached.round == self.shared.round.get()
+    /// Whether the node compiling now may own what `round` compiled.
+    fn may_own(&self, round: usize, is_final: bool) -> bool {
+        is_final || round == self.shared.round.get()
     }
 
     /// Record the edge to `cached` the caller is about to add.
@@ -1032,7 +1032,7 @@ impl<'a, F: Json> Context<'a, F> {
         if !cached.is_final {
             self.record_reaches_uncompiled();
         }
-        if self.may_own(&cached) {
+        if self.may_own(cached.round, cached.is_final) {
             TargetNode::Owned(cached.node)
         } else {
             TargetNode::Shared(cached.node)
@@ -1162,7 +1162,6 @@ impl<'a, F: Json> Context<'a, F> {
             schema,
             fill,
         )
-        .map(ReferenceTarget::Owned)
     }
 
     /// The validators of the `$ref` target `schema`, from `fill` on first use.
@@ -1183,7 +1182,6 @@ impl<'a, F: Json> Context<'a, F> {
             schema,
             fill,
         )
-        .map(ReferenceTarget::Owned)
     }
 
     /// The validators of `schema`, a subschema with its own `unevaluatedProperties` that a schema
@@ -1266,18 +1264,18 @@ impl<'a, F: Json> Context<'a, F> {
         cached: fn(EvaluatedTargetKey) -> CachedKey,
         schema: &'a Map<String, Value>,
         fill: FillEvaluatedTarget<'a, F, V>,
-    ) -> Result<Arc<OnceLock<V>>, ValidationError<'static>> {
+    ) -> Result<ReferenceTarget<V>, ValidationError<'static>> {
         let key = self.evaluated_target_key(schema);
         if let Some(target) = cache.borrow().get(&key) {
-            // Validators that are not final are owned only from their own round, as `may_own`
-            // requires
-            if target.is_final || target.round == self.shared.round.get() {
-                // The node compiling now reaches what the target reaches
-                if !target.is_final {
-                    self.record_reaches_uncompiled();
-                }
-                return Ok(Arc::clone(&target.validators));
+            // The node compiling now reaches what the target reaches
+            if !target.is_final {
+                self.record_reaches_uncompiled();
             }
+            return Ok(if self.may_own(target.round, target.is_final) {
+                ReferenceTarget::Owned(Arc::clone(&target.validators))
+            } else {
+                ReferenceTarget::Shared(Arc::downgrade(&target.validators))
+            });
         }
         let validators = Arc::new(OnceLock::new());
         let round = self.shared.round.get();
@@ -1300,7 +1298,7 @@ impl<'a, F: Json> Context<'a, F> {
                 key,
                 in_progress: pending.borrow().clone(),
             });
-            return Ok(validators);
+            return Ok(ReferenceTarget::Owned(validators));
         }
         let outer = self.start_node();
         let filled = self.fill_evaluated_target(fill, schema, &validators);
@@ -1314,7 +1312,7 @@ impl<'a, F: Json> Context<'a, F> {
                 is_final,
             },
         );
-        Ok(validators)
+        Ok(ReferenceTarget::Owned(validators))
     }
 
     fn fill_evaluated_target<V>(
@@ -2565,7 +2563,7 @@ fn find_compiled<F: Json>(
     };
     if let Some(existing) = ctx.cached_location_node(&key) {
         // Outside a `$ref`, a node this round may not own compiles again instead of being shared.
-        if is_ref_target || ctx.may_own(&existing) {
+        if is_ref_target || ctx.may_own(existing.round, existing.is_final) {
             ctx.shared.revisits.set(true);
             let recorded = existing.recorded;
             return Ok((ctx.reuse(existing), recorded));
