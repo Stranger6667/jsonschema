@@ -43,6 +43,8 @@ struct StaticEvaluated {
     /// `names` for lookups during validation, built by `freeze` once the set is complete.
     lookup: NameSet,
     patterns: Patterns,
+    /// Sources of `patterns`, which holds each of them once.
+    sources: AHashSet<Arc<str>>,
     /// `additionalProperties` anywhere evaluates everything.
     saturated: bool,
 }
@@ -53,10 +55,7 @@ impl StaticEvaluated {
         other.saturated
             || (!self.saturated
                 && self.names.iter().all(|name| other.names.contains(name))
-                && self
-                    .patterns
-                    .sources()
-                    .all(|source| other.patterns.sources().any(|other| other == source)))
+                && self.sources.is_subset(&other.sources))
     }
 
     fn is_empty(&self) -> bool {
@@ -65,8 +64,13 @@ impl StaticEvaluated {
 
     fn extend(&mut self, other: &StaticEvaluated) {
         self.names.extend(other.names.iter().cloned());
-        self.patterns.extend(&other.patterns);
+        self.add_patterns(&other.patterns);
         self.saturated |= other.saturated;
+    }
+
+    /// Several paths to one schema bring the same patterns.
+    fn add_patterns(&mut self, patterns: &Patterns) {
+        self.patterns.extend_with_new(patterns, &mut self.sources);
     }
 
     fn copy(&self) -> StaticEvaluated {
@@ -372,11 +376,12 @@ impl Patterns {
         Ok(())
     }
 
-    fn extend(&mut self, other: &Patterns) {
-        self.literal.extend(other.literal.iter().cloned());
-        self.sequence.extend(other.sequence.iter().cloned());
-        self.fancy.extend(other.fancy.iter().cloned());
-        self.standard.extend(other.standard.iter().cloned());
+    /// Adds the patterns of `other` whose source is not in `sources` yet.
+    fn extend_with_new(&mut self, other: &Patterns, sources: &mut AHashSet<Arc<str>>) {
+        extend_with_new(&mut self.literal, &other.literal, sources);
+        extend_with_new(&mut self.sequence, &other.sequence, sources);
+        extend_with_new(&mut self.fancy, &other.fancy, sources);
+        extend_with_new(&mut self.standard, &other.standard, sources);
     }
 
     fn is_empty(&self) -> bool {
@@ -384,15 +389,6 @@ impl Patterns {
             && self.sequence.is_empty()
             && self.fancy.is_empty()
             && self.standard.is_empty()
-    }
-
-    fn sources(&self) -> impl Iterator<Item = &str> {
-        self.literal
-            .iter()
-            .map(|pattern| &*pattern.source)
-            .chain(self.sequence.iter().map(|pattern| &*pattern.source))
-            .chain(self.fancy.iter().map(|pattern| &*pattern.source))
-            .chain(self.standard.iter().map(|pattern| &*pattern.source))
     }
 
     #[inline]
@@ -412,6 +408,18 @@ impl Patterns {
                 .standard
                 .iter()
                 .any(|pattern| ctx.is_match(&*pattern.regex, property, || MatchSite::Unlocated))
+    }
+}
+
+fn extend_with_new<R>(
+    patterns: &mut Vec<Pattern<R>>,
+    other: &[Pattern<R>],
+    sources: &mut AHashSet<Arc<str>>,
+) {
+    for pattern in other {
+        if sources.insert(Arc::clone(&pattern.source)) {
+            patterns.push(pattern.clone());
+        }
     }
 }
 
@@ -634,7 +642,7 @@ impl<F: Json> PropertyValidators<F> {
         marking: Marking,
     ) -> bool {
         out.names.extend(self.properties.iter().cloned());
-        out.patterns.extend(&self.pattern_properties);
+        out.add_patterns(&self.pattern_properties);
         out.saturated |= self.additional.is_some();
         // A subschema that fails evaluates nothing: when reporting, each one this schema applies in
         // place is a part that holds only where it validates. Below it, the ones they apply in
