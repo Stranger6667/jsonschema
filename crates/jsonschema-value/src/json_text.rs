@@ -105,6 +105,15 @@ impl JsonText {
 }
 
 impl JsonTextDocument<'_> {
+    /// The first key repeated in the same object anywhere in the document, in input order.
+    #[must_use]
+    pub fn first_duplicate_key(&self) -> Option<Cow<'_, str>> {
+        self.tokens
+            .iter()
+            .find(|token| token.kind == SHADOWED_KEY)
+            .map(|token| string_value(self.text, *token))
+    }
+
     #[must_use]
     pub fn root(&self) -> JsonTextNode<'_> {
         JsonTextNode {

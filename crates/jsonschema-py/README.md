@@ -88,6 +88,8 @@ validator = jsonschema_rs.validator_for('{"minimum": 42}')
 ...
 ```
 
+By default, a repeated key in a JSON schema string keeps its last value. Pass `reject_duplicate_keys=True` to raise `ValueError` for a repeated key in any object in the schema. This option applies only to schema text, including when using `JsonTextValidator`.
+
 `validator_for` detects the draft from `$schema`. To pick one yourself, use a draft-specific class:
 
 ```python

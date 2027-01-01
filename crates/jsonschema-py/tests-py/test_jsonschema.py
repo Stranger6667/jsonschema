@@ -29,12 +29,14 @@ from jsonschema_rs import (
     Registry,
     ValidationError,
     ValidationErrorKind,
+    Validator,
     evaluate,
     is_valid,
     iter_errors,
     known_formats,
     number_format,
     validate,
+    validator_cls_for,
     validator_for,
     validator_map_for,
 )
@@ -140,6 +142,29 @@ def test_validate(func):
         func(2)
     assert isinstance(exc.value.kind, ValidationErrorKind.Minimum)
     assert exc.value.instance == 2
+
+
+def test_duplicate_schema_keys_keep_the_last_value_by_default():
+    validator = validator_for('{"type":"string","type":"integer"}')
+    assert validator.is_valid(1)
+    assert not validator.is_valid("one")
+
+
+@pytest.mark.parametrize(
+    "build", [validator_for, Validator, Draft7Validator, JsonTextValidator, validator_map_for, validator_cls_for]
+)
+@pytest.mark.parametrize(
+    "schema", ['{"type":"string","type":"integer"}', r'{"anyOf":[{"type":"string","t\u0079pe":"integer"}]}']
+)
+def test_reject_duplicate_schema_keys(build, schema):
+    with pytest.raises(ValueError, match='Duplicate key in schema: "type"'):
+        build(schema, reject_duplicate_keys=True)
+
+
+def test_duplicate_key_check_is_local_to_each_object():
+    schema = '{"anyOf":[{"const":1},{"const":1.0000000000000000001}]}'
+    validator = validator_for(schema, reject_duplicate_keys=True)
+    assert validator.is_valid(Decimal("1.0000000000000000001"))
 
 
 def test_from_str_error():

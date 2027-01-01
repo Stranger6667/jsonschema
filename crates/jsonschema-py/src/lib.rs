@@ -30,7 +30,7 @@ use jsonschema::{
 };
 use pyo3::{
     exceptions::{self, PyKeyError, PyValueError},
-    ffi::{PyImport_GetModule, PyList_New, PyList_SetItem, PyUnicode_AsUTF8AndSize, Py_DECREF},
+    ffi::{PyImport_GetModule, PyList_New, PyList_SetItem, Py_DECREF},
     intern,
     prelude::*,
     types::{PyAny, PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType},
@@ -1924,7 +1924,7 @@ fn handle_format_checked_panic(err: Box<dyn Any + Send>) -> PyErr {
     })
 }
 
-/// JsonTextValidator(schema, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)
+/// JsonTextValidator(schema, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, reject_duplicate_keys=False)
 ///
 /// A validator for instances given as JSON text, without building Python objects for them. The
 /// draft comes from `draft`, or from the schema's `$schema` (Draft 2020-12 without one).
@@ -1975,7 +1975,7 @@ fn parse_json_text(text: &[u8]) -> PyResult<JsonTextDocument<'_>> {
 #[pymethods]
 impl JsonTextValidator {
     #[new]
-    #[pyo3(signature = (schema, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
+    #[pyo3(signature = (schema, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, reject_duplicate_keys=false))]
     fn new(
         py: Python<'_>,
         schema: &Bound<'_, PyAny>,
@@ -1993,8 +1993,9 @@ impl JsonTextValidator {
         keywords: Option<&Bound<'_, PyDict>>,
         vocabularies: Option<Vec<String>>,
         offline: Option<bool>,
+        reject_duplicate_keys: bool,
     ) -> PyResult<Self> {
-        let schema = parse_schema_str(schema)?;
+        let schema = parse_schema_str(schema, reject_duplicate_keys)?;
         let options = make_options::<JsonText>(
             draft,
             formats,
@@ -2177,7 +2178,7 @@ impl ValidatorMap {
     }
 }
 
-/// validator_for(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)
+/// validator_for(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, reject_duplicate_keys=False)
 ///
 /// Create a validator for `schema`, an instance of the draft class its `$schema` names (Draft
 /// 2020-12 without one).
@@ -2187,7 +2188,7 @@ impl ValidatorMap {
 ///     False
 ///
 #[pyfunction]
-#[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
+#[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, reject_duplicate_keys=false))]
 fn validator_for<'py>(
     py: Python<'py>,
     schema: &Bound<'_, PyAny>,
@@ -2204,6 +2205,7 @@ fn validator_for<'py>(
     keywords: Option<&Bound<'_, PyDict>>,
     vocabularies: Option<Vec<String>>,
     offline: Option<bool>,
+    reject_duplicate_keys: bool,
 ) -> PyResult<Bound<'py, Validator>> {
     validator_for_impl(
         py,
@@ -2222,6 +2224,7 @@ fn validator_for<'py>(
         keywords,
         vocabularies,
         offline,
+        reject_duplicate_keys,
     )?
     .into_draft_instance(py)
 }
@@ -2284,7 +2287,7 @@ fn validator_at<'py>(
     }
 }
 
-/// validator_map_for(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)
+/// validator_map_for(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, reject_duplicate_keys=False)
 ///
 /// Compile all subschemas in ``schema`` into a map keyed by URI-fragment JSON pointer. The root
 /// schema is under ``"#"``.
@@ -2296,7 +2299,7 @@ fn validator_at<'py>(
 ///     True
 ///
 #[pyfunction]
-#[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
+#[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, reject_duplicate_keys=false))]
 fn validator_map_for(
     py: Python<'_>,
     schema: &Bound<'_, PyAny>,
@@ -2313,8 +2316,9 @@ fn validator_map_for(
     keywords: Option<&Bound<'_, PyDict>>,
     vocabularies: Option<Vec<String>>,
     offline: Option<bool>,
+    reject_duplicate_keys: bool,
 ) -> PyResult<ValidatorMap> {
-    let schema = parse_schema_str(schema)?;
+    let schema = parse_schema_str(schema, reject_duplicate_keys)?;
     let options = make_options::<Pyo3>(
         None,
         formats,
@@ -2424,21 +2428,30 @@ fn dereference(
     }
 }
 
-fn parse_schema_str(schema: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
-    let obj_ptr = schema.as_ptr();
-    let object_type = unsafe { pyo3::ffi::Py_TYPE(obj_ptr) };
-    if unsafe { object_type == types::STR_TYPE } {
-        let mut str_size: pyo3::ffi::Py_ssize_t = 0;
-        let ptr = unsafe { PyUnicode_AsUTF8AndSize(obj_ptr, &raw mut str_size) };
-        let slice = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), str_size as usize) };
-        serde_json::from_slice(slice)
-            .map_err(|error| PyValueError::new_err(format!("Invalid string: {error}")))
-    } else {
-        ser::to_value(schema)
+fn parse_schema_str(
+    schema: &Bound<'_, PyAny>,
+    reject_duplicate_keys: bool,
+) -> PyResult<serde_json::Value> {
+    let Ok(text) = schema.cast_exact::<PyString>() else {
+        return ser::to_value(schema);
+    };
+    let bytes = text.to_str()?.as_bytes();
+    let invalid = |error| PyValueError::new_err(format!("Invalid string: {error}"));
+    if reject_duplicate_keys {
+        let document = JsonText::parse(bytes).map_err(invalid)?;
+        if let Some(key) = document.first_duplicate_key() {
+            return Err(PyValueError::new_err(format!(
+                "Duplicate key in schema: {key:?}"
+            )));
+        }
     }
+    serde_json::from_slice(bytes).map_err(invalid)
 }
 
-fn meta_schema_uri(schema: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+fn meta_schema_uri(
+    schema: &Bound<'_, PyAny>,
+    reject_duplicate_keys: bool,
+) -> PyResult<Option<String>> {
     if let Ok(dict) = schema.cast::<PyDict>() {
         return Ok(dict
             .get_item("$schema")
@@ -2446,13 +2459,13 @@ fn meta_schema_uri(schema: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
             .flatten()
             .and_then(|uri| uri.extract().ok()));
     }
-    Ok(parse_schema_str(schema)?
+    Ok(parse_schema_str(schema, reject_duplicate_keys)?
         .get("$schema")
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned))
 }
 
-/// validator_cls_for(schema, registry=None)
+/// validator_cls_for(schema, registry=None, *, reject_duplicate_keys=False)
 ///
 /// Detect the JSON Schema draft for a schema and return the corresponding validator class.
 /// Draft is detected automatically from the `$schema` field. Without it, the class is Draft202012Validator.
@@ -2470,13 +2483,14 @@ fn meta_schema_uri(schema: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
 ///     >>> cls = validator_cls_for({"$schema": "http://example.com/meta"}, registry=registry)
 ///
 #[pyfunction]
-#[pyo3(signature = (schema, registry=None))]
+#[pyo3(signature = (schema, registry=None, *, reject_duplicate_keys=false))]
 fn validator_cls_for(
     py: Python<'_>,
     schema: &Bound<'_, PyAny>,
     registry: Option<&registry::Registry>,
+    reject_duplicate_keys: bool,
 ) -> PyResult<Py<PyType>> {
-    let draft = match meta_schema_uri(schema)? {
+    let draft = match meta_schema_uri(schema, reject_duplicate_keys)? {
         Some(uri) => jsonschema::meta::draft_for_meta_schema(
             &uri,
             registry.map(|registry| registry.inner.as_ref()),
@@ -2511,8 +2525,9 @@ fn validator_for_impl(
     keywords: Option<&Bound<'_, PyDict>>,
     vocabularies: Option<Vec<String>>,
     offline: Option<bool>,
+    reject_duplicate_keys: bool,
 ) -> PyResult<Validator> {
-    let schema = parse_schema_str(schema)?;
+    let schema = parse_schema_str(schema, reject_duplicate_keys)?;
     let options = make_options::<Pyo3>(
         draft,
         formats,
@@ -2566,7 +2581,7 @@ impl Validator {
 #[pymethods]
 impl Validator {
     #[new]
-    #[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry = None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
+    #[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry = None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, reject_duplicate_keys=false))]
     fn new<'py>(
         py: Python<'py>,
         schema: &Bound<'_, PyAny>,
@@ -2583,6 +2598,7 @@ impl Validator {
         keywords: Option<&Bound<'_, PyDict>>,
         vocabularies: Option<Vec<String>>,
         offline: Option<bool>,
+        reject_duplicate_keys: bool,
     ) -> PyResult<Bound<'py, Self>> {
         validator_for(
             py,
@@ -2600,6 +2616,7 @@ impl Validator {
             keywords,
             vocabularies,
             offline,
+            reject_duplicate_keys,
         )
     }
     /// is_valid(instance)
@@ -2686,7 +2703,7 @@ impl Validator {
 /// A validator class for one draft, called `$title` in its docstring.
 macro_rules! draft_validator {
     ($class:ident, $draft:expr, $title:literal) => {
-        #[doc = concat!(stringify!($class), "(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)")]
+        #[doc = concat!(stringify!($class), "(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, reject_duplicate_keys=False)")]
         ///
         #[doc = concat!("A JSON Schema ", $title, " validator.")]
         ///
@@ -2700,7 +2717,7 @@ macro_rules! draft_validator {
         #[pymethods]
         impl $class {
             #[new]
-            #[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
+            #[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, reject_duplicate_keys=false))]
             fn new(
                 py: Python<'_>,
                 schema: &Bound<'_, PyAny>,
@@ -2717,6 +2734,7 @@ macro_rules! draft_validator {
                 keywords: Option<&Bound<'_, PyDict>>,
                 vocabularies: Option<Vec<String>>,
                 offline: Option<bool>,
+                reject_duplicate_keys: bool,
             ) -> PyResult<PyClassInitializer<Self>> {
                 Ok(PyClassInitializer::from(validator_for_impl(
                     py,
@@ -2735,6 +2753,7 @@ macro_rules! draft_validator {
                     keywords,
                     vocabularies,
                     offline,
+                    reject_duplicate_keys,
                 )?)
                 .add_subclass($class {}))
             }
