@@ -171,6 +171,7 @@
 
 #### `CanonicalSchema.covers()` answering `UNKNOWN` instead of `NO`
 
+- For a `not` over a `oneOf` of objects with several required keys.
 - For a schema that refers to itself under many properties.
 - For `patternProperties` whose patterns match different keys.
 - For a `$ref` combined with other keywords in a recursive schema.

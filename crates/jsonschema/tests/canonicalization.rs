@@ -13619,10 +13619,30 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     Containment::No;
     "a constant a recursive target rejects"
 )]
+#[test_case(
+    &address_or_contact_keys(),
+    &json!({"type": "object"}),
+    Containment::No;
+    "an object without keys beside values of other types"
+)]
+#[test_case(
+    &json!({"items": address_or_contact_keys()}),
+    &json!({"items": {"type": "object"}}),
+    Containment::No;
+    "an element without keys beside elements of other types"
+)]
 fn covers_decides(outer: &Value, inner: &Value, expected: Containment) {
     let outer = canonicalize(outer).expect("canonicalizes");
     let inner = canonicalize(inner).expect("canonicalizes");
     assert_eq!(outer.covers(&inner).expect("compares"), expected);
+}
+
+/// Objects with all address keys or all contact keys, but not both, and values of other types.
+fn address_or_contact_keys() -> Value {
+    json!({"not": {"oneOf": [
+        {"required": ["city", "country", "street", "zip"]},
+        {"not": {"type": "object", "required": ["email", "name", "phone"]}}
+    ]}})
 }
 
 fn recursive_tree_beside_a_choice(size: &str, choice: &Value) -> Value {
