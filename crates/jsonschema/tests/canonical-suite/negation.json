@@ -2404,9 +2404,9 @@
     ]
   },
   {
-    "description": "`not` a non-empty object stays raw: the values differing in one key have no form",
+    "description": "`not` a non-empty object stays under `not`: the values differing in one key have no form",
     "schema": {"not": {"const": {"a": 1}}},
-    "expected": {"not": {"const": {"a": 1}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {"const": {"a": 1}}},
     "tests": [
       {"data": {"a": 1}, "valid": false},
       {"data": {}, "valid": true}
@@ -2897,7 +2897,7 @@
   {
     "description": "not of a member past this build's integers leaves the gaps unspellable beside a type of integer",
     "schema": {"type": "integer", "not": {"enum": [1e300]}},
-    "expected": {"type": "integer", "not": {"enum": [1e300]}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "allOf": [{"type": "integer"}, {"not": {"const": 1e300}}]},
     "expected_arbitrary_precision": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "anyOf": [
@@ -2916,7 +2916,7 @@
   {
     "description": "not of a member below this build's integers leaves the gaps unspellable beside a type of integer",
     "schema": {"type": "integer", "not": {"enum": [-1e300]}},
-    "expected": {"type": "integer", "not": {"enum": [-1e300]}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "allOf": [{"type": "integer"}, {"not": {"const": -1e300}}]},
     "expected_arbitrary_precision": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "anyOf": [
@@ -2935,7 +2935,7 @@
   {
     "description": "not of the largest representable integer leaves the ray above it unspellable",
     "schema": {"type": "integer", "not": {"enum": [9223372036854775807]}},
-    "expected": {"type": "integer", "not": {"enum": [9223372036854775807]}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "allOf": [{"type": "integer"}, {"not": {"const": 9223372036854775807}}]},
     "expected_arbitrary_precision": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "anyOf": [
@@ -4211,8 +4211,8 @@
     "description": "a negated tuple with an open tail stays excluded, since no requirement names a position",
     "draft": "draft7",
     "schema": {"not": {"type": "array", "items": [{"type": "string"}], "additionalItems": {"type": "integer"}}},
-    "kind": "raw",
-    "expected": {"not": {"type": "array", "items": [{"type": "string"}], "additionalItems": {"type": "integer"}}},
+    "kind": "not",
+    "expected": {"$schema": "http://json-schema.org/draft-07/schema#", "not": {"type": "array", "items": [{"type": "string"}], "additionalItems": {"type": "integer"}}},
     "tests": [
       {"data": ["a"], "valid": false},
       {"data": ["a", 1], "valid": false},
@@ -4223,8 +4223,8 @@
   {
     "description": "a negated `prefixItems` tuple with an open tail stays excluded",
     "schema": {"not": {"type": "array", "prefixItems": [{"type": "string"}], "items": {"type": "integer"}}},
-    "kind": "raw",
-    "expected": {"not": {"type": "array", "prefixItems": [{"type": "string"}], "items": {"type": "integer"}}},
+    "kind": "not",
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {"type": "array", "prefixItems": [{"type": "string"}], "items": {"type": "integer"}}},
     "tests": [
       {"data": ["a"], "valid": false},
       {"data": ["a", 1], "valid": false},
@@ -4236,8 +4236,8 @@
     "description": "a negated tuple whose position accepts an array value stays excluded",
     "draft": "draft7",
     "schema": {"not": {"type": "array", "items": [{"enum": [[1]]}]}},
-    "kind": "raw",
-    "expected": {"not": {"type": "array", "items": [{"enum": [[1]]}]}},
+    "kind": "not",
+    "expected": {"$schema": "http://json-schema.org/draft-07/schema#", "not": {"type": "array", "items": [{"const": [1]}]}},
     "tests": [
       {"data": [[1]], "valid": false},
       {"data": [[2]], "valid": true},
@@ -4845,8 +4845,7 @@
     "schema": {"not": {"prefixItems": [true], "allOf": [{"$ref": "#/$defs/d"}], "unevaluatedItems": {"type": "integer"}}, "$defs": {"d": {}}},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "$defs": {"d": true},
-      "allOf": [{"type": "array"}, {"not": {"allOf": [{"items": {"type": "integer"}, "prefixItems": [true], "type": "array"}, {"$ref": "#/$defs/d"}]}}]
+      "allOf": [{"type": "array"}, {"not": {"items": {"type": "integer"}, "prefixItems": [true], "type": "array"}}]
     },
     "tests": [
       {"data": [], "valid": false},
@@ -4863,8 +4862,7 @@
     "satisfiability": "yes",
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "$defs": {"d": {"anyOf": [{"type": ["null", "boolean", "number", "string", "object"]}, {"minItems": 1, "type": "array"}]}},
-      "allOf": [{"type": "array"}, {"not": {"allOf": [{"items": {"type": "integer"}, "prefixItems": [true], "type": "array"}, {"$ref": "#/$defs/d"}]}}]
+      "allOf": [{"type": "array"}, {"not": {"items": {"type": "integer"}, "minItems": 1, "prefixItems": [true], "type": "array"}}]
     },
     "tests": [
       {"data": [], "valid": true},
@@ -5034,6 +5032,44 @@
       {"data": {"a": {}, "b": "s"}, "valid": false},
       {"data": {"a": 1, "b": "s"}, "valid": true},
       {"data": {}, "valid": true}
+    ]
+  },
+  {
+    "description": "a union under `not` excludes each branch on its own when one of them has no negation",
+    "schemas": [
+      {"not": {"anyOf": [{"const": [1]}, {"type": "string"}]}},
+      {"allOf": [{"not": {"const": [1]}}, {"not": {"type": "string"}}]}
+    ],
+    "kind": "all_of",
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "allOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"not": {"const": [1]}}]},
+    "tests": [
+      {"data": [1], "valid": false},
+      {"data": "a", "valid": false},
+      {"data": [2], "valid": true},
+      {"data": null, "valid": true}
+    ]
+  },
+  {
+    "description": "a `not` with no other form leaves the keywords beside it simplified",
+    "schema": {
+      "type": "object",
+      "properties": {"a": {"not": {"const": [1]}}, "b": {"allOf": [{"minimum": 1}, {"minimum": 3}], "type": "number"}}
+    },
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "properties": {"a": {"not": {"const": [1]}}, "b": {"type": "number", "minimum": 3}}},
+    "tests": [
+      {"data": {"a": [1]}, "valid": false},
+      {"data": {"a": [2], "b": 3}, "valid": true},
+      {"data": {"b": 2}, "valid": false}
+    ]
+  },
+  {
+    "description": "`if` with no negation keeps the excluded values under `not`",
+    "schema": {"if": {"const": [1]}, "then": false, "else": {"type": "array"}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "allOf": [{"type": "array"}, {"not": {"const": [1]}}]},
+    "tests": [
+      {"data": [1], "valid": false},
+      {"data": [2], "valid": true},
+      {"data": 1, "valid": false}
     ]
   }
 ]

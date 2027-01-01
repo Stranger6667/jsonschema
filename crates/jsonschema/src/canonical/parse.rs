@@ -1276,7 +1276,7 @@ impl<'a, 'b> ParseState<'a, 'b> {
         let parsed = ctx.speculate(|| {
             let negation = algebra::computed_exactly(ctx, || {
                 negate::negate_in_place(body, &self.definitions, ctx)
-            })??;
+            })?;
             let parts = vec![(PartKind::Not, negation)];
             Some(combine_recorded(
                 node,
@@ -2441,16 +2441,14 @@ impl<'v> Keywords<'v> {
                     }
                     let branches = std::mem::take(branches);
                     state.note_union_branches(map, PartKind::OneOf, &branches, scope);
-                    match algebra::one_of(
+                    let choice = algebra::one_of(
                         branches,
                         &state.definitions,
                         &state.assumptions.finished,
                         &mut state.facts.pending_choices,
                         ctx,
-                    ) {
-                        Some(schema) => keywords.parts.push((PartKind::OneOf, schema)),
-                        None => return Ok(Some(Step::Done(None))),
-                    }
+                    );
+                    keywords.parts.push((PartKind::OneOf, choice));
                 }
                 Reading::Items => keywords.items = Some(take_parsed(&mut parsed)),
                 Reading::Prefix { rest, prefix } => {
@@ -2586,14 +2584,10 @@ impl<'v> Keywords<'v> {
                     state.note_cancelled_negation(&map["not"], &body, scope, ctx);
                     keywords.parts.push((PartKind::Not, body));
                 }
-                // The negation of the `not` body, when the IR can express it; an inexpressible
-                // negation keeps the whole document raw.
                 Reading::Not => {
                     let child = take_parsed(&mut parsed);
-                    match negate::negate_in_place(&child, &state.definitions, ctx) {
-                        Some(negation) => keywords.parts.push((PartKind::Not, negation)),
-                        None => return Ok(Some(Step::Done(None))),
-                    }
+                    let negation = negate::negate_in_place(&child, &state.definitions, ctx);
+                    keywords.parts.push((PartKind::Not, negation));
                 }
                 Reading::AdditionalItems => {
                     unreachable!("the tuple tail is read after every keyword")
@@ -3288,7 +3282,7 @@ impl<'v> Keywords<'v> {
             (None, _, _) | (Some(_), None, None) => {}
             // `not: if` or `then`: a value the condition rejects needs nothing further.
             (Some(condition), Some(then), None) => {
-                let negation = negate::negate_in_place(&condition, &state.definitions, ctx)?;
+                let negation = negate::negate_in_place(&condition, &state.definitions, ctx);
                 parts.push((
                     PartKind::Conditional,
                     algebra::union(vec![negation, then], ctx),
@@ -3304,7 +3298,7 @@ impl<'v> Keywords<'v> {
             }
             // `if` and `then`, or `not: if` and `else`
             (Some(condition), Some(then), Some(else_branch)) => {
-                let negation = negate::negate_in_place(&condition, &state.definitions, ctx)?;
+                let negation = negate::negate_in_place(&condition, &state.definitions, ctx);
                 let holds = algebra::intersect(condition, then, ctx);
                 let fails = algebra::intersect(negation, else_branch, ctx);
                 parts.push((

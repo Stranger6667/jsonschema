@@ -641,7 +641,7 @@ fn merge_node(schema: &Schema, walk: &mut MergeWalk<'_>) -> Option<Schema> {
                 &DefinitionMap::new(),
                 &mut Vec::new(),
                 ctx,
-            )?
+            )
         }
         SchemaKind::Not(inner) => {
             let body = match merge_nested_all_of(inner, walk) {
@@ -651,9 +651,8 @@ fn merge_node(schema: &Schema, walk: &mut MergeWalk<'_>) -> Option<Schema> {
                 None => inner.clone(),
             };
             // The merged body may have a direct negation, or accept nothing: wrapping it as is
-            // would leave a `not` the parse never builds, such as `not: false`. Where negation
-            // still declines, the node stays as it is.
-            negate::negate_in_place(&body, definitions, plain)?
+            // would leave a `not` the parse never builds, such as `not: false`.
+            negate::negate_in_place(&body, definitions, plain)
         }
         SchemaKind::Array(leaf) => {
             let leaf = leaf.get();

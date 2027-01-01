@@ -165,6 +165,7 @@
 
 - For `$recursiveRef`, `$recursiveAnchor`, `$dynamicRef` and `$dynamicAnchor` in drafts that ignore them.
 - For a `$ref` and a `$dynamicRef` that name one `$dynamicAnchor` but lead to different schemas.
+- For a `not`, `oneOf` or `if` that cannot be rewritten without it, such as `{"not": {"const": [1]}}`.
 - For `unevaluatedProperties` and `unevaluatedItems` with a schema without keywords, such as `{}`, beside `dependencies`, `$dynamicRef` or `$recursiveRef`.
 - For `unevaluatedProperties` and `unevaluatedItems` beside many `$ref`s that lead to the same definition.
 
