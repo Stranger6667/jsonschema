@@ -434,6 +434,13 @@ RSpec.describe JSONSchema do
       end
     end
 
+    it "reads $schema as validator_for does" do
+      schema = { "$schema" => :"http://json-schema.org/draft-04/schema#" }
+      expect(JSONSchema.validator_cls_for(schema)).to eq(JSONSchema::Draft4Validator)
+      expect { JSONSchema.validator_cls_for({ "$schema" => Object.new }) }
+        .to raise_error(TypeError, "Unsupported type: 'Object'")
+    end
+
     # `inner` builds on Draft 4, `outer` on `inner`, and `loop` on itself
     custom_meta_schemas = [
       ["https://example.com/inner", { "$schema" => "http://json-schema.org/draft-04/schema#" }],
@@ -812,6 +819,54 @@ RSpec.describe JSONSchema::ValidationError do
         schema = { "properties" => { "a" => { "type" => "string" } } }
         expect { JSONSchema.validate!(schema, { "a" => value }) }.to raise_error(error, message)
         expect { JSONSchema.each_error(schema, { "a" => value }).to_a }.to raise_error(error, message)
+      end
+    end
+
+    {
+      "an unsupported type" => [Object.new, "Unsupported type: 'Object'"],
+      "an integer hash key" => [{ 1 => 2 }, "Hash keys must be strings or symbols. Got 'Integer'"]
+    }.each do |label, (value, message)|
+      [
+        [{ "uniqueItems" => true }, [value, value.dup]],
+        [{ "uniqueItems" => true }, [*0...16, value]],
+        [{ "const" => [{ "a" => 2 }] }, [value]]
+      ].each do |schema, instance|
+        it "raises TypeError for #{label} compared by #{schema.inspect} in #{instance.length} items" do
+          expect { JSONSchema.valid?(schema, instance) }.to raise_error(TypeError, message)
+        end
+      end
+    end
+
+    {
+      "arrays" => ->(inner) { [inner] },
+      "hashes" => ->(inner) { { "a" => inner } }
+    }.each do |label, wrap|
+      it "accepts #{label} nested up to the depth limit and raises past it" do
+        nest = ->(levels) { levels.times.reduce(1) { |inner, _| wrap.call(inner) } }
+        {
+          { "type" => "string" } => ->(levels) { nest.call(levels) },
+          { "uniqueItems" => true } => ->(levels) { [nest.call(levels - 1), nest.call(levels - 1)] },
+          { "uniqueItems" => true, "minItems" => 1 } => ->(levels) { [*2..17, nest.call(levels - 1)] }
+        }.each do |schema, build|
+          expect(JSONSchema.each_error(schema, build.call(255))).to be_an(Array)
+        end
+        expect { JSONSchema.each_error({ "type" => "string" }, nest.call(256)) }
+          .to raise_error(ArgumentError, "Exceeded maximum nesting depth (255)")
+      end
+    end
+
+    [
+      "ab".encode("UTF-16LE"),
+      "\u00C3\u00A9".encode("ISO-8859-1")
+    ].each do |value|
+      it "raises EncodingError for text in #{value.encoding}" do
+        [
+          -> { JSONSchema.valid?({ "maxLength" => 1 }, value) },
+          -> { JSONSchema.valid?({ "propertyNames" => { "maxLength" => 1 } }, { value => 1 }) },
+          -> { JSONSchema.valid?({ "const" => value }, 1) },
+          -> { JSONSchema::Canonical::JSON.to_string(value) },
+          -> { JSONSchema.validator_cls_for(value) }
+        ].each { |read| expect(&read).to raise_error(EncodingError, "String is not valid UTF-8") }
       end
     end
 

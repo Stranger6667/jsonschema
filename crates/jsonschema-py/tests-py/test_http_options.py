@@ -15,6 +15,7 @@ from jsonschema_rs import (
     Draft201909Validator,
     Draft202012Validator,
     HttpOptions,
+    Registry,
     ValidationError,
     is_valid,
     meta,
@@ -119,6 +120,12 @@ def test_http_options_invalid_connect_timeout(value):
         HttpOptions(connect_timeout=value)
 
 
+@pytest.mark.parametrize("name", ["timeout", "connect_timeout"])
+def test_http_options_too_large_timeout(name):
+    with pytest.raises(ValueError, match=f"^{name} is too large$"):
+        HttpOptions(**{name: 1e30})
+
+
 def test_http_options_with_validator_for():
     opts = HttpOptions(timeout=30.0)
     validator = validator_for({"type": "string"}, http_options=opts)
@@ -181,6 +188,24 @@ def test_http_fetch_schema(schema_server):
     validator = validator_for(schema, http_options=opts)
     assert validator.is_valid("test")
     assert not validator.is_valid(42)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        lambda retrieve: {"retriever": retrieve},
+        lambda retrieve: {"registry": Registry([], retriever=retrieve)},
+        lambda retrieve: {"retriever": retrieve, "registry": Registry([], retriever=lambda _: {"type": "null"})},
+    ],
+    ids=["retriever", "registry", "retriever and registry"],
+)
+def test_own_retriever_wins_over_http_options(options):
+    validator = validator_for(
+        {"$ref": "https://127.0.0.1:1/schema.json"},
+        http_options=HttpOptions(timeout=5.0),
+        **options(lambda _: {"type": "string"}),
+    )
+    assert (validator.is_valid("test"), validator.is_valid(42)) == (True, False)
 
 
 def test_offline_wins_over_http_options(schema_server):

@@ -80,6 +80,24 @@
 - Exponential validation time for nested schemas that each check the same value with `unevaluatedProperties` or `unevaluatedItems`.
 - Exponential validation time for schemas where many `$ref`s lead to the same definition.
 
+#### Python values
+
+- `NaN` and infinite `float` in a schema read as `null`.
+- Crash on a schema with an `Enum` member whose `value` is the member itself.
+- Crash on a schema given as JSON text with a lone surrogate.
+- Items and properties skipped without an error when a custom keyword or format changes the size of the `list` or `dict` being read.
+- Subclasses of `list` rejected in schemas and in `canonical.json.to_string`.
+- `canonical.json.to_string` failing for a `Decimal` with an integer value longer than `sys.get_int_max_str_digits()`.
+- `Enum` members with a string value ignored as names in `formats` and `keywords`.
+- `validator_cls_for` ignoring `$schema` given as an `Enum` member.
+
+#### Callbacks and retrieval
+
+- `KeyboardInterrupt` and `SystemExit` raised in a custom keyword, a retriever or an `Enum` member's `value` reported as a validation or retrieval error.
+- Custom `retriever`, passed directly or in a `Registry`, ignored when `http_options` is passed too.
+- Exception raised by the `iter_errors` property of a custom keyword ignored.
+- `PanicException` when building a validator with a very large timeout in `HttpOptions`.
+
 #### References
 
 - `$ref` failing to resolve when the base URI has a fragment.

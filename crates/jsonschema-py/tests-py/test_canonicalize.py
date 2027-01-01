@@ -1,3 +1,4 @@
+import enum
 from decimal import Decimal
 
 import pytest
@@ -1330,12 +1331,17 @@ def test_find_always_valid_takes_options():
     assert found.keywords == {"/properties", "/properties/a/$ref", "/properties/b/format"}
 
 
+class FormatName(str, enum.Enum):
+    SNOWFLAKE = "snowflake"
+
+
 @pytest.mark.parametrize(
     ("formats", "keywords"),
     [
         (None, {"/anyOf", "/anyOf/0/format", "/anyOf/1/format"}),
         ({}, {"/anyOf", "/anyOf/0/format", "/anyOf/1/format"}),
         ({"snowflake": str.isdigit}, {"/anyOf", "/anyOf/1/format"}),
+        ({FormatName.SNOWFLAKE: str.isdigit}, {"/anyOf", "/anyOf/1/format"}),
         ({"int32": jsonschema_rs.number_format(lambda number: number < 2**31)}, {"/anyOf", "/anyOf/0/format"}),
         (
             {"snowflake": str.isdigit, "int32": jsonschema_rs.number_format(lambda number: number < 2**31)},
@@ -1343,7 +1349,15 @@ def test_find_always_valid_takes_options():
         ),
         ({"snowflake": str.isdigit, "int32": str.isdigit}, set()),
     ],
-    ids=["no formats", "an empty dict", "a check of strings", "a check of numbers", "both", "two checks of strings"],
+    ids=[
+        "no formats",
+        "an empty dict",
+        "a check of strings",
+        "a name from an enum",
+        "a check of numbers",
+        "both",
+        "two checks of strings",
+    ],
 )
 def test_find_always_valid_reads_custom_formats(formats, keywords):
     schema = {"anyOf": [{"format": "snowflake"}, {"format": "int32"}]}

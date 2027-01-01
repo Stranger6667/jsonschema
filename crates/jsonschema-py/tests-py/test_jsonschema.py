@@ -29,12 +29,15 @@ from jsonschema_rs import (
     Registry,
     ValidationError,
     ValidationErrorKind,
+    bundle,
+    canonicalize,
     evaluate,
     is_valid,
     iter_errors,
     known_formats,
     number_format,
     validate,
+    validator_cls_for,
     validator_for,
     validator_map_for,
 )
@@ -1336,12 +1339,155 @@ def test_callback_emptying_the_instance_raises(interleaved, callback, shape, met
     assert seen == expected
 
 
+RESIZING = {"type": "string", "format": "resizing"}
+
+
+@pytest.mark.parametrize("method", ["is_valid", "validate", "iter_errors", "evaluate"])
+@pytest.mark.parametrize(
+    ("schema", "instance", "resize", "container"),
+    [
+        ({"additionalProperties": RESIZING}, {"a": "x", "z": "x"}, dict.clear, "Dictionary"),
+        ({"additionalProperties": RESIZING}, {"a": "x", "z": "x"}, lambda instance: instance.update(b=1), "Dictionary"),
+        ({"items": RESIZING}, ["x"], lambda instance: instance.append(1), "Sequence"),
+    ],
+    ids=["smaller dict", "larger dict", "larger list"],
+)
+def test_callback_resizing_the_instance_raises(schema, instance, resize, container, method):
+    instance = instance.copy()
+    validator = validator_for(schema, formats={"resizing": lambda _: resize(instance) is None}, validate_formats=True)
+    with pytest.raises(ValueError, match=f"^{container} changed size during validation$"):
+        run(partial(getattr(validator, method), instance), method)
+
+
 @pytest.mark.parametrize("shape", ["list", "dict"])
 def test_enum_value_emptying_the_schema(shape):
     outer = []
     outer.extend(nested_instance(shape, emptying_member(outer)))
     # The first inner container is read in full; the outer list stops where it was emptied
     assert validator_for({"const": outer}).is_valid(nested_instance(shape, "a")[:1])
+
+
+@pytest.mark.parametrize(
+    ("members", "resize"),
+    [({}, lambda schema: schema.update(title="x")), ({"title": "x"}, lambda schema: schema.pop("title", None))],
+    ids=["larger", "smaller"],
+)
+def test_enum_value_resizing_the_schema(members, resize):
+    # Every member that is still in the schema is read
+    schema = {}
+
+    class Resizing(E.Enum):
+        A = "integer"
+
+        @property
+        def value(self):
+            resize(schema)
+            return "integer"
+
+    schema.update(type=Resizing.A, **members, minimum=0)
+    assert not validator_for(schema).is_valid(-1)
+
+
+def interrupt(*_):
+    raise KeyboardInterrupt
+
+
+class InterruptedKeyword:
+    def __init__(self, parent_schema, value, schema_path):
+        pass
+
+    validate = iter_errors = interrupt
+
+
+class InterruptedLookup(InterruptedKeyword):
+    iter_errors = property(interrupt)
+
+
+class InterruptedEnum(E.Enum):
+    A = 1
+    value = property(interrupt)
+
+
+class InterruptedStrEnum(str, E.Enum):
+    A = "a"
+    value = property(interrupt)
+
+
+class InterruptedKey:
+    # Hashes like `name`, so a lookup for `name` compares against it.
+    def __init__(self, name):
+        self.name = name
+
+    def __hash__(self):
+        return hash(self.name)
+
+    __eq__ = interrupt
+
+
+REMOTE = "https://example.com/schema.json"
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: validator_for({"k": 1}, keywords={"k": interrupt}),
+        lambda: is_valid({"k": 1}, 1, keywords={"k": InterruptedKeyword}),
+        lambda: validate({"k": 1}, 1, keywords={"k": InterruptedKeyword}),
+        lambda: iter_errors({"k": 1}, 1, keywords={"k": InterruptedKeyword}),
+        lambda: evaluate({"k": 1}, 1, keywords={"k": InterruptedLookup}),
+        lambda: JsonTextValidator({"k": 1}, keywords={"k": InterruptedKeyword}).is_valid("1"),
+        # The first branch records an error of its own
+        lambda: is_valid(
+            {"allOf": [{"uniqueItems": True}, {"k": 1}]}, [Opaque(), 1], keywords={"k": InterruptedKeyword}
+        ),
+        lambda: validator_for({"$ref": REMOTE}, retriever=interrupt),
+        lambda: validator_for({"$schema": REMOTE}, retriever=interrupt),
+        lambda: validator_for({"$ref": REMOTE}, registry=Registry([], retriever=interrupt)),
+        lambda: Registry([(REMOTE, {"$ref": "other.json"})], retriever=interrupt),
+        lambda: bundle({"$ref": REMOTE}, retriever=interrupt),
+        lambda: canonicalize({"$ref": REMOTE}, retriever=interrupt),
+        lambda: validator_for({"const": InterruptedEnum.A}),
+        lambda: validator_cls_for({"$schema": InterruptedEnum.A}),
+        lambda: is_valid({"const": 1}, InterruptedEnum.A),
+        lambda: is_valid({"propertyNames": {"const": "a"}}, {InterruptedStrEnum.A: 1}),
+        lambda: is_valid({"required": ["name"]}, {InterruptedKey("name"): 1}),
+        lambda: validator_cls_for({InterruptedKey("$schema"): 1}),
+    ],
+    ids=[
+        "keyword constructor",
+        "keyword in is_valid",
+        "keyword in validate",
+        "keyword in iter_errors",
+        "keyword without a readable iter_errors",
+        "keyword over JSON text",
+        "keyword after a recorded error",
+        "retriever",
+        "retriever of the meta-schema",
+        "retriever of a registry",
+        "retriever while building a registry",
+        "retriever in bundle",
+        "retriever in canonicalize",
+        "enum value in a schema",
+        "enum value of $schema",
+        "enum value in an instance",
+        "enum key in an instance",
+        "key comparison",
+        "key comparison in validator_cls_for",
+    ],
+)
+def test_interruption_in_a_callback_is_raised(call):
+    with pytest.raises(KeyboardInterrupt):
+        call()
+
+
+def test_first_of_two_errors_is_raised():
+    def failing(_):
+        raise RuntimeError("format")
+
+    schema = {"allOf": [{"properties": {"a": {"uniqueItems": True}}}, {"properties": {"b": {"format": "failing"}}}]}
+    validator = validator_for(schema, formats={"failing": failing}, validate_formats=True)
+    with pytest.raises(ValueError, match="^Unsupported type: 'Opaque'$"):
+        validator.is_valid({"a": [Opaque(), 1], "b": ""})
 
 
 def test_nested_validation_keeps_outer_error():
@@ -2372,6 +2518,21 @@ def test_enum_key_in_schema(key, name):
     assert validator_for({"properties": {key: {"type": "integer"}}}).is_valid({name: "x"}) is False
 
 
+class StrSubclass(str):
+    pass
+
+
+@pytest.mark.parametrize("key, name", [(StrEnumKey.A, "a"), (RenamedStrEnum.A, "renamed"), (StrSubclass("a"), "a")])
+def test_format_name(key, name):
+    validator = validator_for({"format": name}, formats={key: str.isdigit}, validate_formats=True)
+    assert (validator.is_valid("1"), validator.is_valid("x")) == (True, False)
+
+
+def test_format_name_must_be_a_string():
+    with pytest.raises(ValueError, match="^Dict key must be str or str enum. Got 'int'$"):
+        validator_for({}, formats={1: str.isdigit})
+
+
 @pytest.mark.parametrize(
     "schema, message",
     [
@@ -2384,14 +2545,19 @@ def test_enum_lookup_error_in_schema(schema, message):
         validator_for(schema)
 
 
+class ListSubclass(list):
+    pass
+
+
 @pytest.mark.parametrize(
     ("schema", "accepted", "rejected"),
     [
         ({"enum": [(1, 2)]}, [1, 2], [2, 1]),
         ({"const": ()}, [], [1]),
         (OrderedDict(properties=OrderedDict(a={"type": "string"})), {"a": "x"}, {"a": 1}),
+        ({"enum": ListSubclass([[1, 2]])}, [1, 2], [2, 1]),
     ],
-    ids=["tuple", "empty tuple", "dict subclass"],
+    ids=["tuple", "empty tuple", "dict subclass", "list subclass"],
 )
 def test_python_containers_in_schema(schema, accepted, rejected):
     validator = validator_for(schema)
@@ -2400,6 +2566,22 @@ def test_python_containers_in_schema(schema, accepted, rejected):
 
 class SurrogateStrEnum(str, E.Enum):
     A = "\ud800"
+
+
+class IntValueStrEnum(str, E.Enum):
+    A = "a"
+
+    @property
+    def value(self):
+        return 1
+
+
+class SelfValueEnum(E.Enum):
+    A = 1
+
+    @property
+    def value(self):
+        return self
 
 
 def nested(wrap, depth):
@@ -2416,13 +2598,12 @@ def nested(wrap, depth):
             f"Failed to get key as UTF-8: UnicodeEncodeError: {SURROGATE_ERROR}",
         ),
         ({"properties": {1: {}}}, "Dict key must be str or str enum. Got 'int'"),
+        ({"properties": {IntValueStrEnum.A: {}}}, "Dict key must be str or str enum. Got 'IntValueStrEnum'"),
+        ({"const": SelfValueEnum.A}, "Enum value resolves to itself"),
         ({"minimum": Decimal("NaN")}, "Failed to parse Decimal as number"),
         ({"minimum": Decimal("Infinity")}, "Failed to parse Decimal as number"),
-        pytest.param(
-            {"minimum": INTEGER_PAST_THE_DIGIT_LIMIT},
-            "Failed to convert large integer to string",
-            marks=requires_digit_limit,
-        ),
+        ({"const": float("nan")}, "Failed to parse float as number"),
+        ({"maximum": float("inf")}, "Failed to parse float as number"),
         (nested(lambda inner: {"not": inner}, 256), "Recursion limit reached"),
         ({"const": nested(lambda inner: [inner], 255)}, "Recursion limit reached"),
         ({"const": nested(lambda inner: (inner,), 255)}, "Recursion limit reached"),
@@ -2432,9 +2613,12 @@ def nested(wrap, depth):
         "lone surrogate in a key",
         "lone surrogate in an enum key",
         "integer key",
+        "str enum key with an integer value",
+        "enum member that is its own value",
         "decimal nan",
         "decimal infinity",
-        "integer past the digit limit",
+        "float nan",
+        "float infinity",
         "nested dicts",
         "nested lists",
         "nested tuples",
@@ -2444,6 +2628,14 @@ def test_schema_without_a_json_form(schema, message):
     with pytest.raises(ValueError) as exc:
         validator_for(schema)
     assert (type(exc.value), str(exc.value)) == (ValueError, message)
+
+
+@requires_digit_limit
+def test_integer_past_the_digit_limit_in_schema():
+    with pytest.raises(ValueError) as exc:
+        validator_for({"minimum": INTEGER_PAST_THE_DIGIT_LIMIT})
+    reason = digit_limit_error(str, INTEGER_PAST_THE_DIGIT_LIMIT)
+    assert str(exc.value) == f"Failed to convert large integer to string: ValueError: {reason}"
 
 
 @pytest.mark.skipif(not hasattr(sys, "getrefcount"), reason="PyPy does not have sys.getrefcount")

@@ -26,7 +26,7 @@ use std::sync::atomic::AtomicUsize;
 use ahash::{AHashSet, AHasher};
 
 use pyo3::{
-    exceptions::PyValueError,
+    exceptions::{PyException, PyValueError},
     ffi, intern,
     prelude::*,
     sync::PyOnceLock,
@@ -65,6 +65,114 @@ impl Json for Pyo3 {
             let object = PyString::new(py, string).into_any();
             f(object.as_borrowed())
         })
+    }
+}
+
+impl Pyo3 {
+    /// Instances may be self-referential, so every traversal that descends into containers is capped.
+    #[doc(hidden)]
+    pub const RECURSION_LIMIT: u8 = 255;
+
+    /// The JSON value of `object`, a schema or another document given as a Python object.
+    ///
+    /// # Errors
+    ///
+    /// The first part of `object` that has no JSON form.
+    #[doc(hidden)]
+    pub fn read_document(object: Borrowed<'_, '_, PyAny>) -> PyResult<Value> {
+        Self::inspect_document(object, || py_to_value(object, 0).unwrap_or_default())
+    }
+
+    /// Whether `error` is not an `Exception`: `KeyboardInterrupt`, `SystemExit` and the like, which
+    /// reach the caller as they are.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_interruption(error: &PyErr) -> bool {
+        Python::attach(|py| !error.is_instance_of::<PyException>(py))
+    }
+
+    /// The members of `options`, named as the members of a schema are. Unlike those, a name may also
+    /// be of a `str` subclass.
+    ///
+    /// # Errors
+    ///
+    /// The first key that names nothing.
+    #[doc(hidden)]
+    pub fn read_options<'py>(
+        options: &Bound<'py, PyDict>,
+    ) -> PyResult<Vec<(String, Bound<'py, PyAny>)>> {
+        let py = options.py();
+        Self::inspect_document(options.as_any().as_borrowed(), || {
+            let mut cursor = DictCursor::new(options.as_borrowed());
+            let mut members = Vec::new();
+            while let Some((key, value)) = cursor.next() {
+                let key = unsafe { Borrowed::from_ptr(py, key) };
+                let name = if is_str_instance(key) && !is_str_enum(key) {
+                    unsafe { str_ref_ptr::<true>(key.as_ptr()) }.unwrap_or_default()
+                } else {
+                    other_key_text(key)
+                };
+                let value = unsafe { Borrowed::from_ptr(py, value) };
+                members.push((name.to_owned(), value.to_owned()));
+            }
+            members
+        })
+    }
+
+    /// The integer the `int` in `node` holds; `None` past the `i64` range.
+    #[doc(hidden)]
+    #[inline]
+    #[must_use]
+    pub fn read_integer(node: Borrowed<'_, '_, PyAny>) -> Option<i64> {
+        let value = unsafe { ffi::PyLong_AsLongLong(node.as_ptr()) };
+        if value == -1 && unsafe { !ffi::PyErr_Occurred().is_null() } {
+            unsafe { ffi::PyErr_Clear() };
+            return None;
+        }
+        Some(value)
+    }
+
+    /// The text of the `int` or `Decimal` in `node`; `None` for `NaN` and infinities.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn read_number_text<'py>(node: Borrowed<'_, 'py, PyAny>) -> Option<Bound<'py, PyString>> {
+        let text = number_text(node)?;
+        let is_finite = text
+            .to_str()
+            .ok()?
+            .trim_start_matches('-')
+            .starts_with(|first: char| first.is_ascii_digit());
+        is_finite.then_some(text)
+    }
+
+    /// `node`, or the value of the enum member it is, with its type. Each call may run the member's
+    /// `value`.
+    #[doc(hidden)]
+    #[inline]
+    #[must_use]
+    pub fn resolve_enum<'py>(
+        node: Borrowed<'py, 'py, PyAny>,
+    ) -> (JsonType, Borrowed<'py, 'py, PyAny>) {
+        let kind = object_type(node);
+        if kind == ObjType::Enum {
+            let value = unwrap_enum(node);
+            (value.json_type(), value)
+        } else {
+            (json_type_of(node, kind), node)
+        }
+    }
+
+    /// `inspect` for a schema or another document. Errors say which part of it was read.
+    ///
+    /// # Errors
+    ///
+    /// The first error recorded while reading `object`; it outranks the run's result.
+    #[doc(hidden)]
+    pub fn inspect_document<T>(
+        object: Borrowed<'_, '_, PyAny>,
+        run: impl FnMut() -> T,
+    ) -> PyResult<T> {
+        inspect_as(object, false, true, run)
     }
 }
 
@@ -273,41 +381,69 @@ fn inspect_enum_class(class: &Bound<'_, PyType>) -> bool {
         .is_some_and(|descriptor| descriptor.as_ptr() == types(py).enum_value)
 }
 
-// Unwrap an `Enum` member to its value, which the member's attribute slot holds, so the borrow
-// outlives the owned handles dropped here.
+// Unwrap an `Enum` member to its value.
 fn unwrap_enum<'py>(node: PyNode<'py>) -> PyNode<'py> {
+    unwrap_enum_as(node, "enum value")
+}
+
+// `role` names the member in the error of a failing `value`.
+fn unwrap_enum_as<'py>(node: PyNode<'py>, role: &str) -> PyNode<'py> {
+    if let Some(value) = stock_enum_value(node) {
+        if object_type(value.as_borrowed()) != ObjType::Enum {
+            return enum_value_node(&value);
+        }
+    }
+    unwrap_enum_chain(node, role)
+}
+
+// `unwrap_enum_as` for a `value` that runs Python code or is another member.
+#[cold]
+#[inline(never)]
+fn unwrap_enum_chain<'py>(node: PyNode<'py>, role: &str) -> PyNode<'py> {
     let mut current = node.to_owned();
     let mut seen: Vec<*mut ffi::PyObject> = Vec::new();
-    while object_type(current.as_borrowed()) == ObjType::Enum {
-        // A `value` property may hand back a member already on the chain.
-        if seen.contains(&current.as_ptr()) {
-            record_value_error("Enum value resolves to itself");
-            return inert(current.py());
-        }
-        seen.push(current.as_ptr());
+    loop {
         let value = match stock_enum_value(current.as_borrowed()) {
             Some(value) => Ok(value),
             None if is_holding() => call_python(|| current.getattr("value")),
             // A `value` override runs Python code, which may drop what the walk still reads
             None => {
-                CALL.with(|call| call.needs_holding.set(true));
+                CALL.with(|call| {
+                    call.mode.set(CallMode {
+                        needs_holding: true,
+                        ..call.mode.get()
+                    });
+                });
                 return inert(current.py());
             }
         };
-        match value {
-            Ok(value) => current = value,
+        let value = match value {
+            Ok(value) => value,
             Err(error) => {
-                record_value_error(&format!("Failed to access enum value: {error}"));
+                record_failure(&format!("access {role}"), error);
                 return inert(current.py());
             }
+        };
+        if object_type(value.as_borrowed()) != ObjType::Enum {
+            return enum_value_node(&value);
         }
+        // A `value` property may hand back a member already on the chain.
+        seen.push(current.as_ptr());
+        if seen.contains(&value.as_ptr()) {
+            record_value_error("Enum value resolves to itself");
+            return inert(current.py());
+        }
+        current = value;
     }
-    let py = current.py();
-    if is_holding() {
-        unsafe { Borrowed::from_ptr(py, hold(current.into_ptr())) }
-    } else {
-        unsafe { Borrowed::from_ptr(py, current.as_ptr()) }
-    }
+}
+
+// The member's attribute slot holds `value`, so the borrow outlives the handle dropped here.
+fn enum_value_node<'py>(value: &Bound<'py, PyAny>) -> PyNode<'py> {
+    #[cfg(Py_GIL_DISABLED)]
+    let object = hold(value.clone().into_ptr());
+    #[cfg(not(Py_GIL_DISABLED))]
+    let object = hold_if_needed(value.as_ptr());
+    unsafe { Borrowed::from_ptr(value.py(), object) }
 }
 
 // Stand-in for a node that could not be read; an error is pending, so the result is discarded.
@@ -325,11 +461,30 @@ struct CallState {
     // `value` override, a custom keyword or format) or, without the GIL, another thread can drop a
     // container's own references mid-call, so nodes keep these until the call's scope ends.
     held: RefCell<Vec<*mut ffi::PyObject>>,
+    mode: Cell<CallMode>,
+}
+
+#[derive(Clone, Copy)]
+// One word, so the swap around every callback moves it at once.
+#[repr(align(4))]
+struct CallMode {
     // Whether the current call holds what it reads; calls that run no Python code skip it.
-    holding: Cell<bool>,
+    holding: bool,
     // Set when a call without holding reached Python code it did not run; the call is redone
     // holding.
-    needs_holding: Cell<bool>,
+    needs_holding: bool,
+    // Whether the current call reads a schema or another document rather than an instance.
+    document: bool,
+}
+
+impl CallMode {
+    const fn new(holding: bool, document: bool) -> Self {
+        Self {
+            holding,
+            needs_holding: false,
+            document,
+        }
+    }
 }
 
 impl CallState {
@@ -337,16 +492,14 @@ impl CallState {
         Self {
             pending: Cell::new(None),
             held: RefCell::new(Vec::new()),
-            holding: Cell::new(false),
-            needs_holding: Cell::new(false),
+            mode: Cell::new(CallMode::new(false, false)),
         }
     }
 
     fn swap(&self, other: &Self) {
         self.pending.swap(&other.pending);
         self.held.swap(&other.held);
-        self.holding.swap(&other.holding);
-        self.needs_holding.swap(&other.needs_holding);
+        self.mode.swap(&other.mode);
     }
 }
 
@@ -382,13 +535,65 @@ pub fn call_python<T>(run: impl FnOnce() -> T) -> T {
 
 fn record_error(error: PyErr) {
     CALL.with(|call| {
-        let first = call.pending.take().unwrap_or_else(|| Box::new(error));
-        call.pending.set(Some(first));
+        let recorded = match call.pending.take() {
+            // The first error is the one raised, unless a later one interrupts the call
+            Some(first) if Pyo3::is_interruption(&first) || !Pyo3::is_interruption(&error) => first,
+            _ => Box::new(error),
+        };
+        call.pending.set(Some(recorded));
     });
 }
 
 fn record_value_error(message: &str) {
     record_error(PyValueError::new_err(message.to_owned()));
+}
+
+fn is_reading_document() -> bool {
+    CALL.with(|call| call.mode.get().document)
+}
+
+// Records what `action` failed with, in a `ValueError` that says so.
+#[cold]
+#[inline(never)]
+fn record_failure(action: &str, error: PyErr) {
+    if Pyo3::is_interruption(&error) {
+        record_error(error);
+    } else {
+        record_value_error(&format!("Failed to {action}: {error}"));
+    }
+}
+
+// `record_failure` for a schema or another document. Reading an instance raises `error` itself.
+#[cold]
+#[inline(never)]
+fn record_unreadable(action: &str, error: PyErr) {
+    if is_reading_document() {
+        record_failure(action, error);
+    } else {
+        record_error(error);
+    }
+}
+
+// Whether the resized `container` ends the walk over it, with an error. A schema or another document
+// is read as far as it goes.
+#[cold]
+#[inline(never)]
+fn reject_resized(container: &str) -> bool {
+    let is_instance = !is_reading_document();
+    if is_instance {
+        record_value_error(&format!("{container} changed size during validation"));
+    }
+    is_instance
+}
+
+// A failed lookup is a miss, unless an interruption ended the key comparison.
+#[cold]
+#[inline(never)]
+fn record_failed_lookup() {
+    let error = PyErr::fetch(unsafe { Python::assume_attached() });
+    if Pyo3::is_interruption(&error) {
+        record_error(error);
+    }
 }
 
 /// Take the error recorded while inspecting an instance, if any.
@@ -417,18 +622,30 @@ fn call_state() -> &'static CallState {
 pub fn inspect<T>(
     instance: Borrowed<'_, '_, PyAny>,
     holding: bool,
+    run: impl FnMut() -> T,
+) -> PyResult<T> {
+    inspect_as(instance, holding, false, run)
+}
+
+fn inspect_as<T>(
+    instance: Borrowed<'_, '_, PyAny>,
+    holding: bool,
+    document: bool,
     mut run: impl FnMut() -> T,
 ) -> PyResult<T> {
     let call = call_state();
     let mut holding = holding;
     loop {
-        let _scope = PendingErrorScope::enter(call, holding);
-        probe_root(instance);
-        if let Some(error) = call.pending.take() {
-            return Err(*error);
+        let _scope = PendingErrorScope::enter(call, holding, document);
+        // A run over a document reads its root anyway
+        if !document {
+            probe_root(instance);
+            if let Some(error) = call.pending.take() {
+                return Err(*error);
+            }
         }
         let result = run();
-        if !holding && call.needs_holding.get() {
+        if !holding && call.mode.get().needs_holding {
             holding = true;
             continue;
         }
@@ -446,7 +663,7 @@ static HOLDING_CALLS: AtomicUsize = AtomicUsize::new(0);
 
 #[inline]
 fn is_holding() -> bool {
-    cfg!(Py_GIL_DISABLED) || CALL.with(|call| call.holding.get())
+    cfg!(Py_GIL_DISABLED) || CALL.with(|call| call.mode.get().holding)
 }
 
 // Takes over the new reference `object` until the enclosing `PendingErrorScope` ends.
@@ -488,12 +705,11 @@ struct PendingErrorScope {
     call: &'static CallState,
     saved: Option<Box<PyErr>>,
     held: usize,
-    holding: bool,
-    needs_holding: bool,
+    mode: CallMode,
 }
 
 impl PendingErrorScope {
-    fn enter(call: &'static CallState, holding: bool) -> Self {
+    fn enter(call: &'static CallState, holding: bool, document: bool) -> Self {
         if holding {
             #[cfg(not(Py_GIL_DISABLED))]
             HOLDING_CALLS.fetch_add(1, Ordering::Relaxed);
@@ -502,8 +718,7 @@ impl PendingErrorScope {
             call,
             saved: call.pending.take(),
             held: call.held.borrow().len(),
-            holding: call.holding.replace(holding),
-            needs_holding: call.needs_holding.replace(false),
+            mode: call.mode.replace(CallMode::new(holding, document)),
         }
     }
 }
@@ -512,7 +727,6 @@ impl Drop for PendingErrorScope {
     fn drop(&mut self) {
         let call = self.call;
         call.pending.set(self.saved.take());
-        call.needs_holding.set(self.needs_holding);
         let released = {
             let mut held = call.held.borrow_mut();
             if self.held == 0 {
@@ -521,8 +735,8 @@ impl Drop for PendingErrorScope {
                 held.split_off(self.held)
             }
         };
-        let was_holding = call.holding.replace(self.holding);
-        if was_holding {
+        let finished = call.mode.replace(self.mode);
+        if finished.holding {
             #[cfg(not(Py_GIL_DISABLED))]
             HOLDING_CALLS.fetch_sub(1, Ordering::Relaxed);
         }
@@ -545,7 +759,7 @@ fn dict_get(dict: *mut ffi::PyObject, key: *mut ffi::PyObject) -> *mut ffi::PyOb
             1 => hold(value),
             0 => std::ptr::null_mut(),
             _ => {
-                unsafe { ffi::PyErr_Clear() };
+                record_failed_lookup();
                 std::ptr::null_mut()
             }
         }
@@ -556,7 +770,7 @@ fn dict_get(dict: *mut ffi::PyObject, key: *mut ffi::PyObject) -> *mut ffi::PyOb
         let value = unsafe { ffi::PyDict_GetItemWithError(dict, key) };
         if value.is_null() {
             if unsafe { !ffi::PyErr_Occurred().is_null() } {
-                unsafe { ffi::PyErr_Clear() };
+                record_failed_lookup();
             }
             return value;
         }
@@ -571,8 +785,10 @@ struct DictCursor<'py> {
     keys: Option<Bound<'py, PyAny>>,
     #[cfg(Py_GIL_DISABLED)]
     size: ffi::Py_ssize_t,
-    #[cfg(not(Py_GIL_DISABLED))]
-    holding: bool,
+    // How many of the members the dict began with are still to read, when Python code run between
+    // the steps may resize it.
+    #[cfg(not(any(PyPy, Py_GIL_DISABLED)))]
+    unread: Option<usize>,
 }
 
 impl<'py> DictCursor<'py> {
@@ -584,8 +800,8 @@ impl<'py> DictCursor<'py> {
             keys: None,
             #[cfg(Py_GIL_DISABLED)]
             size: unsafe { ffi::PyDict_Size(dict.as_ptr()) },
-            #[cfg(not(Py_GIL_DISABLED))]
-            holding: holds_reads(),
+            #[cfg(not(any(PyPy, Py_GIL_DISABLED)))]
+            unread: holds_reads().then(|| dict.len()),
         }
     }
 
@@ -602,7 +818,8 @@ impl<'py> DictCursor<'py> {
             let mut value: *mut ffi::PyObject = std::ptr::null_mut();
             let mut section = unsafe { std::mem::zeroed::<ffi::PyCriticalSection>() };
             unsafe { ffi::PyCriticalSection_Begin(&raw mut section, dict) };
-            let resized = unsafe { ffi::PyDict_Size(dict) } != self.size;
+            // A schema or another document is read as far as it goes
+            let resized = unsafe { ffi::PyDict_Size(dict) } != self.size && !is_reading_document();
             let found = !resized
                 && unsafe {
                     ffi::PyDict_Next(dict, &raw mut self.pos, &raw mut key, &raw mut value)
@@ -623,21 +840,31 @@ impl<'py> DictCursor<'py> {
         {
             let mut key: *mut ffi::PyObject = std::ptr::null_mut();
             let mut value: *mut ffi::PyObject = std::ptr::null_mut();
-            (unsafe {
+            let found = unsafe {
                 ffi::PyDict_Next(
                     self.dict.as_ptr(),
                     &raw mut self.pos,
                     &raw mut key,
                     &raw mut value,
                 )
-            } != 0)
-                .then(|| {
-                    if self.holding {
-                        (hold_borrowed(key), hold_borrowed(value))
-                    } else {
-                        (key, value)
-                    }
-                })
+            } != 0;
+            if !found {
+                if self.unread.is_some_and(|unread| unread > 0) {
+                    reject_resized("Dictionary");
+                }
+                return None;
+            }
+            let Some(unread) = &mut self.unread else {
+                return Some((key, value));
+            };
+            if *unread == 0 {
+                if reject_resized("Dictionary") {
+                    return None;
+                }
+            } else {
+                *unread -= 1;
+            }
+            Some((hold_borrowed(key), hold_borrowed(value)))
         }
         #[cfg(PyPy)]
         {
@@ -645,15 +872,24 @@ impl<'py> DictCursor<'py> {
             let keys = self.keys.get_or_insert_with(|| unsafe {
                 Bound::from_owned_ptr(py, ffi::PyDict_Keys(self.dict.as_ptr()))
             });
-            if self.pos >= unsafe { ffi::PyList_Size(keys.as_ptr()) } {
-                return None;
+            loop {
+                if self.pos >= unsafe { ffi::PyList_Size(keys.as_ptr()) } {
+                    if holds_reads() && unsafe { ffi::PyDict_Size(self.dict.as_ptr()) } > self.pos {
+                        reject_resized("Dictionary");
+                    }
+                    return None;
+                }
+                let key = hold_if_needed(unsafe { ffi::PyList_GetItem(keys.as_ptr(), self.pos) });
+                self.pos += 1;
+                let value = unsafe { ffi::PyDict_GetItem(self.dict.as_ptr(), key) };
+                if !value.is_null() {
+                    return Some((key, hold_if_needed(value)));
+                }
+                // Removed since the keys were listed
+                if reject_resized("Dictionary") {
+                    return None;
+                }
             }
-            let key = hold_if_needed(unsafe { ffi::PyList_GetItem(keys.as_ptr(), self.pos) });
-            self.pos += 1;
-            Some((
-                key,
-                hold_if_needed(unsafe { ffi::PyDict_GetItem(self.dict.as_ptr(), key) }),
-            ))
         }
     }
 }
@@ -724,12 +960,24 @@ pub(crate) fn probe_root(node: Borrowed<'_, '_, PyAny>) {
     }
 }
 
+// A string that is no UTF-8; the interpreter's error says why.
+#[cold]
+#[inline(never)]
+fn record_undecodable(is_key: bool) {
+    let action = if is_key {
+        "get key as UTF-8"
+    } else {
+        "get UTF-8 representation"
+    };
+    record_unreadable(action, PyErr::fetch(unsafe { Python::assume_attached() }));
+}
+
 // The string content of a `str` object, borrowed for `'py`. Sound when the object outlives `'py`.
-unsafe fn str_ref_ptr<'py>(object: *mut ffi::PyObject) -> Option<&'py str> {
+unsafe fn str_ref_ptr<'py, const KEY: bool>(object: *mut ffi::PyObject) -> Option<&'py str> {
     let mut size: ffi::Py_ssize_t = 0;
     let ptr = ffi::PyUnicode_AsUTF8AndSize(object, &raw mut size);
     if ptr.is_null() {
-        record_error(PyErr::fetch(Python::assume_attached()));
+        record_undecodable(KEY);
         return None;
     }
     let slice = std::slice::from_raw_parts(ptr.cast::<u8>(), size as usize);
@@ -739,28 +987,34 @@ unsafe fn str_ref_ptr<'py>(object: *mut ffi::PyObject) -> Option<&'py str> {
 }
 
 fn str_ref<'py>(node: PyNode<'py>) -> Option<&'py str> {
-    unsafe { str_ref_ptr(node.as_ptr()) }
+    unsafe { str_ref_ptr::<false>(node.as_ptr()) }
 }
 
 // `str` refuses integers past `sys.get_int_max_str_digits()`.
-fn number_text<'py>(node: PyNode<'py>) -> Option<Bound<'py, PyString>> {
-    node.str().map_err(record_error).ok()
+fn number_text<'py>(node: Borrowed<'_, 'py, PyAny>) -> Option<Bound<'py, PyString>> {
+    node.str()
+        .map_err(|error| record_unreadable("convert large integer to string", error))
+        .ok()
 }
 
 fn obj_str_number(node: PyNode<'_>) -> Option<Number> {
-    Number::from_str(number_text(node)?.to_str().ok()?).ok()
+    let text = Pyo3::read_number_text(node)?;
+    let number = Number::from_str(text.to_str().ok()?).ok();
+    // Without `arbitrary-precision` a number past `f64` has no representation
+    if number.is_none() {
+        record_value_error("Number out of range");
+    }
+    number
 }
 
 /// The number `node` holds, for a node already classified as one.
 fn number_of(node: PyNode<'_>) -> Option<Number> {
     match object_type(node) {
         ObjType::Int => {
-            let value = unsafe { ffi::PyLong_AsLongLong(node.as_ptr()) };
-            if value == -1 && unsafe { !ffi::PyErr_Occurred().is_null() } {
-                unsafe { ffi::PyErr_Clear() };
-                obj_str_number(node)
-            } else {
+            if let Some(value) = Pyo3::read_integer(node) {
                 Some(Number::from(value))
+            } else {
+                obj_str_number(node)
             }
         }
         ObjType::Float => {
@@ -772,8 +1026,7 @@ fn number_of(node: PyNode<'_>) -> Option<Number> {
     }
 }
 
-// Instances may be self-referential, so every traversal that descends into containers is capped.
-const RECURSION_LIMIT: u8 = 255;
+const RECURSION_LIMIT: u8 = Pyo3::RECURSION_LIMIT;
 
 fn record_recursion_limit() {
     record_value_error("Recursion limit reached");
@@ -790,7 +1043,14 @@ fn py_to_value(node: PyNode<'_>, depth: u8) -> Option<Value> {
         }
         ObjType::Bool => Value::Bool(node.as_ptr() == types(node.py()).true_),
         ObjType::Int | ObjType::Float | ObjType::Decimal => {
-            number_of(node).map_or(Value::Null, Value::Number)
+            if let Some(number) = number_of(node) {
+                Value::Number(number)
+            } else {
+                if is_reading_document() {
+                    record_value_error(&format!("Failed to parse {} as number", type_name(node)));
+                }
+                Value::Null
+            }
         }
         ObjType::Str => Value::String(str_ref(node).unwrap_or_default().to_owned()),
         ty @ (ObjType::List | ObjType::Tuple) => {
@@ -813,7 +1073,7 @@ fn py_to_value(node: PyNode<'_>, depth: u8) -> Option<Value> {
             let dict = unsafe { node.cast_unchecked::<PyDict>() };
             let mut map = Map::new();
             for (key, value) in dict.members() {
-                map.insert(key.into_owned(), py_to_value(value, depth + 1)?);
+                map.insert(key.to_owned(), py_to_value(value, depth + 1)?);
             }
             Value::Object(map)
         }
@@ -823,21 +1083,15 @@ fn py_to_value(node: PyNode<'_>, depth: u8) -> Option<Value> {
 }
 
 /// The text of a key whose class is not `str` itself.
-fn other_key_to_string(key: PyNode<'_>) -> String {
-    match object_type(key) {
-        ObjType::Enum if is_str_instance(key) => {
-            let value = unwrap_enum(key);
-            if object_type(value) == ObjType::Str {
-                return str_ref(value).unwrap_or_default().to_owned();
-            }
-            record_unusable_key(key);
-            String::new()
-        }
-        _ => {
-            record_unusable_key(key);
-            String::new()
+fn other_key_text<'py>(key: PyNode<'py>) -> &'py str {
+    if is_str_enum(key) {
+        let value = unwrap_enum_as(key, "enum key value");
+        if object_type(value) == ObjType::Str {
+            return unsafe { str_ref_ptr::<true>(value.as_ptr()) }.unwrap_or_default();
         }
     }
+    record_unusable_key(key);
+    ""
 }
 
 fn record_unsupported(node: PyNode<'_>) {
@@ -859,16 +1113,42 @@ fn type_name(node: PyNode<'_>) -> String {
 }
 
 fn is_str_instance(node: PyNode<'_>) -> bool {
-    let ty = unsafe { ffi::Py_TYPE(node.as_ptr()) };
-    ty == types(node.py()).str_ || is_subtype(ty, types(node.py()).str_)
+    is_subtype(
+        unsafe { ffi::Py_TYPE(node.as_ptr()) },
+        types(node.py()).str_,
+    )
+}
+
+fn is_str_enum(node: PyNode<'_>) -> bool {
+    is_str_instance(node)
+        && is_subtype(
+            unsafe { ffi::Py_TYPE(node.as_ptr()) },
+            types(node.py()).enum_base,
+        )
 }
 
 // A key usable as a property name: a string, or a string-valued enum.
 fn key_is_usable(key: PyNode<'_>) -> bool {
-    match object_type(key) {
-        ObjType::Str => true,
-        ObjType::Enum => is_str_instance(key),
-        _ => false,
+    let ty = unsafe { ffi::Py_TYPE(key.as_ptr()) };
+    ty == types(key.py()).str_ || is_str_enum(key)
+}
+
+// Inlined into `json_type`, which runs for every value.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn json_type_of(node: PyNode<'_>, kind: ObjType) -> JsonType {
+    match kind {
+        ObjType::Null => JsonType::Null,
+        ObjType::Bool => JsonType::Boolean,
+        ObjType::Int | ObjType::Float | ObjType::Decimal => JsonType::Number,
+        ObjType::Str => JsonType::String,
+        ObjType::List | ObjType::Tuple => JsonType::Array,
+        ObjType::Dict => JsonType::Object,
+        ObjType::Unknown => {
+            record_unsupported(node);
+            JsonType::Object
+        }
+        ObjType::Enum => unwrap_enum(node).json_type(),
     }
 }
 
@@ -984,19 +1264,7 @@ impl<'py> Node<'py, Pyo3> for PyNode<'py> {
     }
 
     fn json_type(&self) -> JsonType {
-        match object_type(*self) {
-            ObjType::Null => JsonType::Null,
-            ObjType::Bool => JsonType::Boolean,
-            ObjType::Int | ObjType::Float | ObjType::Decimal => JsonType::Number,
-            ObjType::Str => JsonType::String,
-            ObjType::List | ObjType::Tuple => JsonType::Array,
-            ObjType::Dict => JsonType::Object,
-            ObjType::Unknown => {
-                record_unsupported(*self);
-                JsonType::Object
-            }
-            ObjType::Enum => unwrap_enum(*self).json_type(),
-        }
+        json_type_of(*self, object_type(*self))
     }
 
     fn string_length(&self) -> Option<u64> {
@@ -1030,9 +1298,9 @@ impl<'py> Node<'py, Pyo3> for PyNode<'py> {
             }),
             Value::Object(map) => self.as_object().is_some_and(|object| {
                 object.len() == map.len()
-                    && object.members().all(|(key, value)| {
-                        map.get(key.as_ref()).is_some_and(|e| value.equals_value(e))
-                    })
+                    && object
+                        .members()
+                        .all(|(key, value)| map.get(key).is_some_and(|e| value.equals_value(e)))
             }),
         }
     }
@@ -1095,14 +1363,7 @@ impl JsonNumber for PyNumber<'_> {
 
     fn as_i64(&self) -> Option<i64> {
         match self.kind {
-            ObjType::Int => {
-                let value = unsafe { ffi::PyLong_AsLongLong(self.node.as_ptr()) };
-                if value == -1 && unsafe { !ffi::PyErr_Occurred().is_null() } {
-                    unsafe { ffi::PyErr_Clear() };
-                    return None;
-                }
-                Some(value)
-            }
+            ObjType::Int => Pyo3::read_integer(self.node),
             ObjType::Float => None,
             _ => self.to_number().as_i64(),
         }
@@ -1148,7 +1409,7 @@ impl JsonNumber for PyNumber<'_> {
 pub struct PyMembers<'py>(DictCursor<'py>);
 
 impl<'py> Iterator for PyMembers<'py> {
-    type Item = (Cow<'py, str>, PyNode<'py>);
+    type Item = (&'py str, PyNode<'py>);
 
     // The plain hint is declined at the call sites in generated validators.
     #[allow(clippy::inline_always)]
@@ -1157,9 +1418,9 @@ impl<'py> Iterator for PyMembers<'py> {
         let (key, value) = self.0.next()?;
         let py = self.0.dict.py();
         let name = if unsafe { ffi::Py_TYPE(key) } == types(py).str_ {
-            Cow::Borrowed(unsafe { str_ref_ptr(key) }.unwrap_or(""))
+            unsafe { str_ref_ptr::<true>(key) }.unwrap_or_default()
         } else {
-            Cow::Owned(other_key_to_string(unsafe { Borrowed::from_ptr(py, key) }))
+            other_key_text(unsafe { Borrowed::from_ptr(py, key) })
         };
         let value = unsafe { Borrowed::from_ptr(py, value) };
         Some((name, value))
@@ -1168,7 +1429,7 @@ impl<'py> Iterator for PyMembers<'py> {
 
 impl<'py> Object<'py, Pyo3> for Borrowed<'py, 'py, PyDict> {
     type Node = PyNode<'py>;
-    type MemberName = Cow<'py, str>;
+    type MemberName = &'py str;
     type MembersIter = PyMembers<'py>;
 
     fn len(&self) -> usize {
@@ -1198,13 +1459,13 @@ impl<'py> Object<'py, Pyo3> for Borrowed<'py, 'py, PyDict> {
         while let Some((key, _)) = cursor.next() {
             let flow = if unsafe { ffi::Py_TYPE(key) } == types(py).str_ {
                 // The key is already a string node; reading its text records any decoding error.
-                match unsafe { str_ref_ptr(key) } {
+                match unsafe { str_ref_ptr::<true>(key) } {
                     Some(_) => f(unsafe { Borrowed::from_ptr(py, key) }),
                     None => Pyo3::with_string_node(buffer, "", &mut f),
                 }
             } else {
-                let name = other_key_to_string(unsafe { Borrowed::from_ptr(py, key) });
-                Pyo3::with_string_node(buffer, &name, &mut f)
+                let name = other_key_text(unsafe { Borrowed::from_ptr(py, key) });
+                Pyo3::with_string_node(buffer, name, &mut f)
             };
             if let ControlFlow::Break(value) = flow {
                 return ControlFlow::Break(value);
@@ -1254,6 +1515,8 @@ impl<'py> Array<'py, Pyo3> for PyArray<'py> {
             len: self.len,
             #[cfg(not(Py_GIL_DISABLED))]
             holding: holds_reads(),
+            #[cfg(Py_GIL_DISABLED)]
+            holding: true,
         }
     }
 
@@ -1375,7 +1638,7 @@ fn equal_typed(
             let mut cursor = DictCursor::new(unsafe { left.cast_unchecked::<PyDict>() });
             while let Some((key, value)) = cursor.next() {
                 let key_node = unsafe { Borrowed::from_ptr(left.py(), key) };
-                // Legal keys hash as their JSON name, so lookup agrees with `other_key_to_string`.
+                // Legal keys hash as their JSON name, so lookup agrees with `other_key_text`.
                 if !key_is_usable(key_node) {
                     record_unusable_key(key_node);
                     return false;
@@ -1434,7 +1697,7 @@ fn hash_node<H: Hasher>(node: PyNode<'_>, state: &mut H, depth: u8) -> ControlFl
             let mut hash = 0;
             for (key, value) in dict.members() {
                 let mut item_hasher = AHasher::default();
-                key.as_ref().hash(&mut item_hasher);
+                key.hash(&mut item_hasher);
                 hash_node(value, &mut item_hasher, depth + 1)?;
                 hash ^= item_hasher.finish();
             }
@@ -1465,8 +1728,18 @@ pub struct PyElements<'py> {
     is_tuple: bool,
     index: usize,
     len: usize,
-    #[cfg(not(Py_GIL_DISABLED))]
     holding: bool,
+}
+
+impl PyElements<'_> {
+    // Rejects a list with elements past the ones it began with.
+    #[cold]
+    #[inline(never)]
+    fn reject_longer(&self) {
+        if unsafe { ffi::PyList_Size(self.sequence.as_ptr()) }.max(0) as usize > self.len {
+            reject_resized("Sequence");
+        }
+    }
 }
 
 impl<'py> Iterator for PyElements<'py> {
@@ -1477,6 +1750,9 @@ impl<'py> Iterator for PyElements<'py> {
     #[inline(always)]
     fn next(&mut self) -> Option<PyNode<'py>> {
         if self.index >= self.len {
+            if self.holding && !self.is_tuple {
+                self.reject_longer();
+            }
             return None;
         }
         let index = self.index as ffi::Py_ssize_t;
@@ -1518,7 +1794,7 @@ impl<'py> Iterator for PyElements<'py> {
         if borrowed.is_null() {
             // Resized by a callback since `len` was read; `*_GetItem` also set an IndexError to clear.
             unsafe { ffi::PyErr_Clear() };
-            record_value_error("Sequence changed size during validation");
+            reject_resized("Sequence");
             self.index = self.len;
             return None;
         }
@@ -1652,6 +1928,23 @@ mod tests {
             );
             let exact: Number = format!("{}", limit as i128).parse().expect("integer");
             assert!(cmp::equal_numbers(&number, &exact));
+        });
+    }
+
+    #[cfg(not(feature = "arbitrary-precision"))]
+    #[test_case("10**400"; "integer")]
+    #[test_case("-10**400"; "negative integer")]
+    #[test_case("__import__('decimal').Decimal('1E+400')"; "decimal")]
+    fn number_past_f64_is_an_error(expr: &str) {
+        Python::attach(|py| {
+            let owned = py
+                .eval(CString::new(expr).unwrap().as_c_str(), None, None)
+                .expect("eval");
+            let error = inspect(owned.as_borrowed(), false, || {
+                owned.as_borrowed().equals_value(&json!(0))
+            })
+            .expect_err("no representation");
+            assert_eq!(error.to_string(), "ValueError: Number out of range");
         });
     }
 

@@ -1,3 +1,5 @@
+import enum
+
 import pytest
 from conftest import DIGITS_PAST_LIMIT, digit_limit_error, requires_digit_limit
 
@@ -80,6 +82,15 @@ def test_validate(instance, should_raise):
             validator.validate(instance)
     else:
         validator.validate(instance)
+
+
+class KeywordName(str, enum.Enum):
+    EVEN = "even"
+
+
+def test_name_from_an_enum():
+    validator = jsonschema_rs.validator_for({"even": True}, keywords={KeywordName.EVEN: EvenValidator})
+    assert (validator.is_valid(2), validator.is_valid(1)) == (True, False)
 
 
 def test_error_message(backend):
@@ -389,9 +400,16 @@ class IterErrorsRaisesMidway(IterErrorsRaises):
         raise ValueError("second")
 
 
+class IterErrorsUnreadable(IterErrorsRaises):
+    @property
+    def iter_errors(self):
+        raise ValueError("unreadable")
+
+
 @pytest.mark.parametrize(
     "keyword,expected",
     [
+        (IterErrorsUnreadable, [("unreadable", ValueError)]),
         (IterErrorsRaises, [("first", ValueError)]),
         (IterErrorsNotIterable, [("'int' object is not iterable", TypeError)]),
         (IterErrorsRaisesMidway, [("first", ValueError), ("second", ValueError)]),

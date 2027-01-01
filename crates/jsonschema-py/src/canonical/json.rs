@@ -1,27 +1,25 @@
-use jsonschema::canonical::json::canonical_number;
-use pyo3::{exceptions, ffi, prelude::*};
+use jsonschema::{
+    canonical::json::{canonical_number, BorrowedNumber},
+    json::{narrow_array, narrow_object, Array, Node, Object, Pyo3},
+    JsonType,
+};
+use pyo3::{
+    exceptions,
+    prelude::*,
+    types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple},
+    Borrowed,
+};
 use serde::{
-    ser::{self, Serialize, SerializeMap, SerializeSeq, SerializeStruct},
+    ser::{self, Serialize, SerializeMap, SerializeSeq},
     Serializer,
 };
 use serde_json::ser::{CompactFormatter, Formatter};
 use std::{cell::RefCell, io, mem};
 
-use crate::{
-    ser::{
-        dict_len, enum_value, get_object_type, get_object_type_from_object, get_type_name,
-        is_str_enum_key, pylist_item, pylist_len, pytuple_get_item, pytuple_len,
-        serialize_large_int, walk, DictEntries, ObjectType, RECURSION_LIMIT, REDO_HOLDING,
-    },
-    types,
-};
-use pyo3::ffi::{PyLong_AsLongLong, PyUnicode_AsUTF8AndSize, Py_TYPE};
-
 /// A serde_json Formatter that writes integer-valued floats as integers.
 ///
-/// NaN and Infinity are NOT handled here — the Float serialization path
-/// checks for those before calling `serialize_f64`, so `write_f64` only
-/// receives finite values.
+/// NaN and Infinity are NOT handled here - the walk checks for those before calling
+/// `serialize_f64`, so `write_f64` only receives finite values.
 struct CanonicalFormatter {
     default: CompactFormatter,
 }
@@ -31,112 +29,6 @@ const I64_LOWER_INCLUSIVE_F64: f64 = -9_223_372_036_854_775_808.0;
 const U64_UPPER_EXCLUSIVE_F64: f64 = 18_446_744_073_709_551_616.0;
 const MAX_SCRATCH_POOL_SIZE: usize = 8;
 const MAX_SCRATCH_CAPACITY: usize = 16_384;
-const SERDE_JSON_NUMBER_TOKEN: &str = "$serde_json::private::Number";
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum DecimalKind {
-    Special,
-    Integral,
-    Fractional,
-}
-
-/// The kind of a `Decimal` from the text `str` gives for it.
-#[inline]
-fn classify_decimal_kind(text: &str) -> DecimalKind {
-    let unsigned = text.strip_prefix('-').unwrap_or(text);
-    // Decimal string specials are ascii words: NaN / sNaN / Infinity.
-    if unsigned.starts_with(|first: char| first.is_ascii_alphabetic()) {
-        return DecimalKind::Special;
-    }
-    let (digits, exponent) = unsigned.split_once(['E', 'e']).unwrap_or((unsigned, "0"));
-    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
-    // Digits left after the decimal point once the exponent moves it.
-    let shifted = exponent.parse::<i64>().map_or(i64::MAX, |exponent| {
-        (fraction.len() as i64).saturating_sub(exponent)
-    });
-    let zeros = |digits: &str| digits.len() - digits.trim_end_matches('0').len();
-    let mut trailing = zeros(fraction);
-    if trailing == fraction.len() {
-        trailing += zeros(whole);
-    }
-    if trailing == whole.len() + fraction.len() || trailing as i64 >= shifted {
-        DecimalKind::Integral
-    } else {
-        DecimalKind::Fractional
-    }
-}
-
-struct BorrowedNumber<'a>(&'a str);
-
-impl Serialize for BorrowedNumber<'_> {
-    #[inline]
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        // Emit an arbitrary-precision number directly without parsing or allocating.
-        // This follows serde_json's internal Number serialization token contract.
-        let mut s = serializer.serialize_struct(SERDE_JSON_NUMBER_TOKEN, 1)?;
-        s.serialize_field(SERDE_JSON_NUMBER_TOKEN, self.0)?;
-        s.end()
-    }
-}
-
-#[cold]
-#[inline(never)]
-fn serialize_decimal<S>(object: *mut ffi::PyObject, serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    let str_obj = unsafe { ffi::PyObject_Str(object) };
-    if str_obj.is_null() {
-        return Err(ser::Error::custom("Failed to convert Decimal to string"));
-    }
-    let mut str_size: ffi::Py_ssize_t = 0;
-    let ptr = unsafe { ffi::PyUnicode_AsUTF8AndSize(str_obj, &raw mut str_size) };
-    if ptr.is_null() {
-        unsafe { ffi::Py_DECREF(str_obj) };
-        return Err(ser::Error::custom("Failed to get UTF-8 representation"));
-    }
-    let slice = unsafe {
-        std::str::from_utf8_unchecked(std::slice::from_raw_parts(
-            ptr.cast::<u8>(),
-            str_size as usize,
-        ))
-    };
-
-    // Classify from string representation in one pass:
-    // special values -> null, integral values -> integer path.
-    match classify_decimal_kind(slice) {
-        DecimalKind::Special => {
-            unsafe { ffi::Py_DECREF(str_obj) };
-            serializer.serialize_unit()
-        }
-        DecimalKind::Integral => {
-            let py_int = unsafe { ffi::PyNumber_Long(object) };
-            if py_int.is_null() {
-                unsafe {
-                    ffi::PyErr_Clear();
-                    ffi::Py_DECREF(str_obj);
-                }
-                return Err(ser::Error::custom("Failed to convert Decimal to integer"));
-            }
-            let result = serialize_large_int(py_int, serializer);
-            unsafe {
-                ffi::Py_DECREF(py_int);
-                ffi::Py_DECREF(str_obj);
-            }
-            result
-        }
-        DecimalKind::Fractional => {
-            let canonical = canonical_number(slice);
-            let text = canonical.as_deref().unwrap_or(slice);
-            let result = serializer.serialize_some(&BorrowedNumber(text));
-            unsafe { ffi::Py_DECREF(str_obj) };
-            result
-        }
-    }
-}
 
 impl Formatter for CanonicalFormatter {
     #[inline]
@@ -154,34 +46,7 @@ impl Formatter for CanonicalFormatter {
                 let int = unsafe { value.to_int_unchecked::<i64>() };
                 return self.default.write_i64(writer, int);
             }
-            // The GIL is held because we are always called from within a #[pyfunction].
-            unsafe {
-                let py_float = ffi::PyFloat_FromDouble(value);
-                if py_float.is_null() {
-                    return Err(io::Error::other("PyFloat_FromDouble failed"));
-                }
-                let py_int = ffi::PyNumber_Long(py_float);
-                ffi::Py_DECREF(py_float);
-                if py_int.is_null() {
-                    ffi::PyErr_Clear();
-                    return Err(io::Error::other("PyNumber_Long failed"));
-                }
-                let str_obj = ffi::PyObject_Str(py_int);
-                ffi::Py_DECREF(py_int);
-                if str_obj.is_null() {
-                    return Err(io::Error::other("PyObject_Str failed"));
-                }
-                let mut str_size: ffi::Py_ssize_t = 0;
-                let ptr = ffi::PyUnicode_AsUTF8AndSize(str_obj, &raw mut str_size);
-                if ptr.is_null() {
-                    ffi::Py_DECREF(str_obj);
-                    return Err(io::Error::other("PyUnicode_AsUTF8AndSize failed"));
-                }
-                let bytes = std::slice::from_raw_parts(ptr.cast::<u8>(), str_size as usize);
-                let result = writer.write_all(bytes);
-                ffi::Py_DECREF(str_obj);
-                return result;
-            }
+            return write!(writer, "{value:.0}");
         }
         let mut buffer = zmij::Buffer::new();
         let text = buffer.format_finite(value);
@@ -192,494 +57,264 @@ impl Formatter for CanonicalFormatter {
     }
 }
 
-/// `HOLDING` walks keep every object they read alive; see `walk`.
-struct CanonicalPyObject<'scratch, const HOLDING: bool> {
-    object: *mut ffi::PyObject,
-    object_type: ObjectType,
-    recursion_depth: u8,
-    scratch_pool: &'scratch RefCell<Vec<Vec<DictEntry>>>,
+type Member<'py> = (&'py str, Borrowed<'py, 'py, PyAny>);
+
+/// The members of one dict, in a buffer the dicts written after it reuse.
+struct MemberScratch<'scratch, 'py> {
+    members: Vec<Member<'py>>,
+    pool: &'scratch RefCell<Vec<Vec<Member<'py>>>>,
 }
 
-/// `key_ptr` points into the key's UTF-8 buffer; a holding walk keeps the key and value alive in
-/// `OwnedRefs`.
-struct DictEntry {
-    key_ptr: *const u8,
-    key_len: usize,
-    value: *mut ffi::PyObject,
-}
-
-#[derive(Default)]
-struct OwnedRefs {
-    refs: Option<Vec<*mut ffi::PyObject>>,
-}
-
-impl OwnedRefs {
-    #[inline]
-    fn push(&mut self, object: *mut ffi::PyObject) {
-        self.refs.get_or_insert_with(Vec::new).push(object);
-    }
-}
-
-impl Drop for OwnedRefs {
-    fn drop(&mut self) {
-        if let Some(refs) = self.refs.take() {
-            for object in refs {
-                unsafe { ffi::Py_DECREF(object) };
-            }
+impl<'scratch, 'py> MemberScratch<'scratch, 'py> {
+    fn sorted(
+        pool: &'scratch RefCell<Vec<Vec<Member<'py>>>>,
+        source: impl Iterator<Item = Member<'py>>,
+        length: usize,
+    ) -> Self {
+        let mut members = pool.borrow_mut().pop().unwrap_or_default();
+        members.reserve(length);
+        members.extend(source);
+        let mut has_repeated = false;
+        // By the UTF-8 bytes of the names
+        members.sort_by(|(left, _), (right, _)| {
+            let order = left.cmp(right);
+            has_repeated |= order.is_eq();
+            order
+        });
+        if has_repeated {
+            // Of the members of one name the last one counts, as in the JSON value of the dict
+            members.dedup_by(|next, kept| {
+                let repeated = next.0 == kept.0;
+                if repeated {
+                    mem::swap(next, kept);
+                }
+                repeated
+            });
         }
+        MemberScratch { members, pool }
     }
 }
 
-struct DictEntryScratch<'scratch> {
-    entries: Vec<DictEntry>,
-    pool: &'scratch RefCell<Vec<Vec<DictEntry>>>,
-}
-
-impl<'scratch> DictEntryScratch<'scratch> {
-    fn with_capacity(pool: &'scratch RefCell<Vec<Vec<DictEntry>>>, capacity: usize) -> Self {
-        let mut entries = pool.borrow_mut().pop().unwrap_or_default();
-        entries.clear();
-        if entries.capacity() < capacity {
-            entries.reserve(capacity - entries.capacity());
-        }
-        DictEntryScratch { entries, pool }
-    }
-
-    fn entries_mut(&mut self) -> &mut Vec<DictEntry> {
-        &mut self.entries
-    }
-}
-
-impl Drop for DictEntryScratch<'_> {
+impl Drop for MemberScratch<'_, '_> {
     fn drop(&mut self) {
-        self.entries.clear();
-        let entries = mem::take(&mut self.entries);
-        if entries.capacity() > MAX_SCRATCH_CAPACITY {
+        self.members.clear();
+        let members = mem::take(&mut self.members);
+        if members.capacity() > MAX_SCRATCH_CAPACITY {
             return;
         }
         let mut pool = self.pool.borrow_mut();
         if pool.len() < MAX_SCRATCH_POOL_SIZE {
-            pool.push(entries);
+            pool.push(members);
             return;
         }
-        if let Some((idx, min_capacity)) = pool
-            .iter()
-            .enumerate()
-            .map(|(idx, vec)| (idx, vec.capacity()))
-            .min_by_key(|(_, cap)| *cap)
-        {
-            if entries.capacity() > min_capacity {
-                pool[idx] = entries;
+        if let Some(smallest) = pool.iter_mut().min_by_key(|members| members.capacity()) {
+            if members.capacity() > smallest.capacity() {
+                *smallest = members;
             }
         }
     }
 }
 
-impl<'scratch, const HOLDING: bool> CanonicalPyObject<'scratch, HOLDING> {
-    #[inline]
-    fn new(
-        object: *mut ffi::PyObject,
-        recursion_depth: u8,
-        scratch_pool: &'scratch RefCell<Vec<Vec<DictEntry>>>,
-    ) -> Self {
-        CanonicalPyObject {
-            object,
-            object_type: get_object_type_from_object(object),
-            recursion_depth,
-            scratch_pool,
+/// Writes one Python value. What cannot be read is recorded for `inspect` to raise.
+struct CanonicalNode<'scratch, 'py> {
+    node: Borrowed<'py, 'py, PyAny>,
+    recursion_depth: u8,
+    scratch_pool: &'scratch RefCell<Vec<Vec<Member<'py>>>>,
+}
+
+impl<'py> CanonicalNode<'_, 'py> {
+    /// The value `node` one level deeper.
+    fn child(&self, node: Borrowed<'py, 'py, PyAny>) -> Self {
+        CanonicalNode {
+            node,
+            recursion_depth: self.recursion_depth + 1,
+            scratch_pool: self.scratch_pool,
         }
     }
 
-    #[inline]
-    fn with_obtype(
-        object: *mut ffi::PyObject,
-        object_type: ObjectType,
-        recursion_depth: u8,
-        scratch_pool: &'scratch RefCell<Vec<Vec<DictEntry>>>,
-    ) -> Self {
-        CanonicalPyObject {
-            object,
-            object_type,
-            recursion_depth,
-            scratch_pool,
+    fn enter<E: ser::Error>(&self) -> Result<(), E> {
+        if self.recursion_depth == Pyo3::RECURSION_LIMIT {
+            return Err(ser::Error::custom("Recursion limit reached"));
         }
+        Ok(())
+    }
+
+    #[inline]
+    fn serialize_object<S>(
+        &self,
+        node: Borrowed<'py, 'py, PyAny>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        self.enter()?;
+        // A value of an unsupported type is classified as an object; reading it records the error
+        let Some(object) = narrow_object(node) else {
+            return serializer.serialize_unit();
+        };
+        let length = Object::len(&object);
+        let members = object.members().take(length);
+        if length <= 1 {
+            let mut map = serializer.serialize_map(Some(length))?;
+            for (name, value) in members {
+                map.serialize_entry(name, &self.child(value))?;
+            }
+            return map.end();
+        }
+        let sorted = MemberScratch::sorted(self.scratch_pool, members, length);
+        let mut map = serializer.serialize_map(Some(sorted.members.len()))?;
+        for (name, value) in &sorted.members {
+            map.serialize_entry(name, &self.child(*value))?;
+        }
+        map.end()
+    }
+
+    #[inline]
+    fn serialize_array<S>(
+        &self,
+        node: Borrowed<'py, 'py, PyAny>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        self.enter()?;
+        let array = narrow_array(node).expect("the node holds an array");
+        let mut sequence = serializer.serialize_seq(Some(Array::len(&array)))?;
+        for element in array.elements() {
+            sequence.serialize_element(&self.child(element))?;
+        }
+        sequence.end()
     }
 }
 
-macro_rules! tri {
-    ($expr:expr) => {
-        match $expr {
-            Ok(val) => val,
-            Err(err) => return Err(err),
-        }
-    };
-}
-
-impl<const HOLDING: bool> Serialize for CanonicalPyObject<'_, HOLDING> {
+impl Serialize for CanonicalNode<'_, '_> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
-        match self.object_type {
-            ObjectType::Str => {
-                let mut str_size: ffi::Py_ssize_t = 0;
-                let ptr = unsafe { PyUnicode_AsUTF8AndSize(self.object, &raw mut str_size) };
-                if ptr.is_null() {
-                    let py = unsafe { Python::assume_attached() };
-                    let py_error = pyo3::PyErr::fetch(py);
-                    return Err(ser::Error::custom(format!(
-                        "Failed to get UTF-8 representation: {py_error}",
-                    )));
-                }
-                let slice = unsafe {
-                    std::str::from_utf8_unchecked(std::slice::from_raw_parts(
-                        ptr.cast::<u8>(),
-                        str_size as usize,
-                    ))
-                };
-                serializer.serialize_str(slice)
-            }
-            ObjectType::Int => {
-                let value = unsafe { PyLong_AsLongLong(self.object) };
-                if value == -1 {
-                    #[cfg(Py_3_12)]
-                    {
-                        let exception = unsafe { ffi::PyErr_GetRaisedException() };
-                        if !exception.is_null() {
-                            unsafe {
-                                ffi::PyErr_Clear();
-                                ffi::Py_DecRef(exception);
-                            };
-                            return serialize_large_int(self.object, serializer);
-                        }
-                    };
-                    #[cfg(not(Py_3_12))]
-                    {
-                        let mut ptype: *mut ffi::PyObject = std::ptr::null_mut();
-                        let mut pvalue: *mut ffi::PyObject = std::ptr::null_mut();
-                        let mut ptraceback: *mut ffi::PyObject = std::ptr::null_mut();
-                        unsafe {
-                            ffi::PyErr_Fetch(&raw mut ptype, &raw mut pvalue, &raw mut ptraceback);
-                        }
-                        let is_overflow = !pvalue.is_null();
-                        if is_overflow {
-                            unsafe {
-                                if !ptype.is_null() {
-                                    ffi::Py_DecRef(ptype);
-                                }
-                                if !pvalue.is_null() {
-                                    ffi::Py_DecRef(pvalue);
-                                }
-                                if !ptraceback.is_null() {
-                                    ffi::Py_DecRef(ptraceback);
-                                }
-                            };
-                            return serialize_large_int(self.object, serializer);
-                        }
-                    };
-                }
-                serializer.serialize_i64(value)
-            }
-            ObjectType::Float => {
-                let value = unsafe { crate::ser::pyfloat_as_double(self.object) };
-                if value.is_nan() || value.is_infinite() {
-                    // JSON has no NaN/Infinity: canonicalize to null
-                    serializer.serialize_unit()
-                } else {
-                    // CanonicalFormatter::write_f64 handles integer-valued conversion
-                    serializer.serialize_f64(value)
+        let node = self.node;
+        // The class is checked first, as a failed `cast_exact` costs more than the check
+        if node.is_exact_instance_of::<PyString>() {
+            if let Ok(string) = node.cast_exact::<PyString>() {
+                // A string without UTF-8 text goes on to `as_string`, which records why
+                if let Ok(text) = string.to_str() {
+                    return serializer.serialize_str(text);
                 }
             }
-            ObjectType::Bool => serializer.serialize_bool(self.object == unsafe { types::TRUE }),
-            ObjectType::None => serializer.serialize_unit(),
-            ObjectType::Dict => {
-                if self.recursion_depth == RECURSION_LIMIT {
-                    return Err(ser::Error::custom("Recursion limit reached"));
-                }
-                let length = unsafe { dict_len(self.object) };
-                if length == 0 {
-                    tri!(serializer.serialize_map(Some(0))).end()
-                } else if length == 1 {
-                    // Fast path: single key — no allocation or sorting needed
-                    let Some((key_item, value_item)) =
-                        (unsafe { DictEntries::<HOLDING>::new(self.object).next() })
-                    else {
-                        return tri!(serializer.serialize_map(Some(0))).end();
-                    };
-                    let (key, value) = (key_item.as_ptr(), value_item.as_ptr());
-                    let mut str_size: ffi::Py_ssize_t = 0;
-                    let object_type = unsafe { Py_TYPE(key) };
-                    let (key_unicode, owned) = if object_type == unsafe { types::STR_TYPE } {
-                        (key, false)
-                    } else if is_str_enum_key(object_type) {
-                        match enum_value(key, HOLDING) {
-                            Ok(attr) => (attr, true),
-                            Err(Some(py_error)) => {
-                                return Err(ser::Error::custom(format!(
-                                    "Failed to access enum key value: {py_error}",
-                                )));
-                            }
-                            Err(None) => return Err(ser::Error::custom(REDO_HOLDING)),
-                        }
-                    } else {
-                        return Err(ser::Error::custom(format!(
-                            "Dict key must be str or str enum. Got '{}'",
-                            get_type_name(object_type)
-                        )));
-                    };
-                    let ptr = unsafe { PyUnicode_AsUTF8AndSize(key_unicode, &raw mut str_size) };
-                    if ptr.is_null() {
-                        let py = unsafe { Python::assume_attached() };
-                        let py_error = pyo3::PyErr::fetch(py);
-                        if owned {
-                            unsafe { ffi::Py_DECREF(key_unicode) };
-                        }
-                        return Err(ser::Error::custom(format!(
-                            "Failed to get key as UTF-8: {py_error}",
-                        )));
-                    }
-                    let key_str = unsafe {
-                        std::str::from_utf8_unchecked(std::slice::from_raw_parts(
-                            ptr.cast::<u8>(),
-                            str_size as usize,
-                        ))
-                    };
-                    let mut map = tri!(serializer.serialize_map(Some(1)));
-                    let result = map.serialize_entry(
-                        key_str,
-                        &CanonicalPyObject::<HOLDING>::new(
-                            value,
-                            self.recursion_depth + 1,
-                            self.scratch_pool,
-                        ),
-                    );
-                    if owned {
-                        unsafe { ffi::Py_DECREF(key_unicode) };
-                    }
-                    tri!(result);
-                    map.end()
-                } else {
-                    // Collect all key-value pairs, sort by key, then serialize
-                    let mut scratch = DictEntryScratch::with_capacity(self.scratch_pool, length);
-                    let entries = scratch.entries_mut();
-                    let mut owned_refs = OwnedRefs::default();
-                    let mut str_size: ffi::Py_ssize_t = 0;
-                    let mut dict_entries = DictEntries::<HOLDING>::new(self.object);
-                    for _ in 0..length {
-                        let Some((key_item, value_item)) = (unsafe { dict_entries.next() }) else {
-                            break;
-                        };
-                        let key = key_item.as_ptr();
-                        let object_type = unsafe { Py_TYPE(key) };
-                        let key_unicode = if object_type == unsafe { types::STR_TYPE } {
-                            key
-                        } else if is_str_enum_key(object_type) {
-                            let attr = match enum_value(key, HOLDING) {
-                                Ok(attr) => attr,
-                                Err(Some(py_error)) => {
-                                    return Err(ser::Error::custom(format!(
-                                        "Failed to access enum key value: {py_error}"
-                                    )));
-                                }
-                                Err(None) => return Err(ser::Error::custom(REDO_HOLDING)),
-                            };
-                            owned_refs.push(attr);
-                            attr
-                        } else {
-                            return Err(ser::Error::custom(format!(
-                                "Dict key must be str or str enum. Got '{}'",
-                                get_type_name(object_type)
-                            )));
-                        };
-
-                        let ptr =
-                            unsafe { PyUnicode_AsUTF8AndSize(key_unicode, &raw mut str_size) };
-                        if ptr.is_null() {
-                            let py = unsafe { Python::assume_attached() };
-                            let py_error = pyo3::PyErr::fetch(py);
-                            return Err(ser::Error::custom(format!(
-                                "Failed to get key as UTF-8: {py_error}",
-                            )));
-                        }
-                        let (value, owned) = value_item.into_raw();
-                        if owned {
-                            owned_refs.push(key_item.into_raw().0);
-                            owned_refs.push(value);
-                        }
-                        entries.push(DictEntry {
-                            key_ptr: ptr.cast::<u8>(),
-                            key_len: str_size as usize,
-                            value,
-                        });
-                    }
-                    // Sort keys by UTF-8 bytes
-                    entries.sort_unstable_by(|a, b| unsafe {
-                        std::slice::from_raw_parts(a.key_ptr, a.key_len)
-                            .cmp(std::slice::from_raw_parts(b.key_ptr, b.key_len))
-                    });
-
-                    let mut map = tri!(serializer.serialize_map(Some(entries.len())));
-                    for entry in entries.iter() {
-                        let key_str = unsafe {
-                            std::str::from_utf8_unchecked(std::slice::from_raw_parts(
-                                entry.key_ptr,
-                                entry.key_len,
-                            ))
-                        };
-                        tri!(map.serialize_entry(
-                            key_str,
-                            &CanonicalPyObject::<HOLDING>::new(
-                                entry.value,
-                                self.recursion_depth + 1,
-                                self.scratch_pool,
-                            ),
-                        ));
-                    }
-                    map.end()
-                }
-            }
-            ObjectType::List => {
-                if self.recursion_depth == RECURSION_LIMIT {
-                    return Err(ser::Error::custom("Recursion limit reached"));
-                }
-                let length = unsafe { pylist_len(self.object) };
-                if length == 0 {
-                    tri!(serializer.serialize_seq(Some(0))).end()
-                } else {
-                    let mut type_ptr = std::ptr::null_mut();
-                    let mut ob_type = ObjectType::Str;
-                    let mut sequence = tri!(serializer.serialize_seq(Some(length)));
-                    for i in 0..length {
-                        let Some(item) =
-                            (unsafe { pylist_item::<HOLDING>(self.object, i as ffi::Py_ssize_t) })
-                        else {
-                            break;
-                        };
-                        let elem = item.as_ptr();
-                        let current_ob_type = unsafe { Py_TYPE(elem) };
-                        if current_ob_type != type_ptr {
-                            type_ptr = current_ob_type;
-                            ob_type = get_object_type(current_ob_type);
-                        }
-                        tri!(sequence.serialize_element(
-                            &CanonicalPyObject::<HOLDING>::with_obtype(
-                                elem,
-                                ob_type,
-                                self.recursion_depth + 1,
-                                self.scratch_pool,
-                            )
-                        ));
-                    }
-                    sequence.end()
-                }
-            }
-            ObjectType::Tuple => {
-                if self.recursion_depth == RECURSION_LIMIT {
-                    return Err(ser::Error::custom("Recursion limit reached"));
-                }
-                let length = unsafe { pytuple_len(self.object) };
-                if length == 0 {
-                    tri!(serializer.serialize_seq(Some(0))).end()
-                } else {
-                    let mut type_ptr = std::ptr::null_mut();
-                    let mut ob_type = ObjectType::Str;
-                    let mut sequence = tri!(serializer.serialize_seq(Some(length)));
-                    for i in 0..length {
-                        let elem = unsafe { pytuple_get_item(self.object, i as ffi::Py_ssize_t) };
-                        let current_ob_type = unsafe { Py_TYPE(elem) };
-                        if current_ob_type != type_ptr {
-                            type_ptr = current_ob_type;
-                            ob_type = get_object_type(current_ob_type);
-                        }
-                        tri!(sequence.serialize_element(
-                            &CanonicalPyObject::<HOLDING>::with_obtype(
-                                elem,
-                                ob_type,
-                                self.recursion_depth + 1,
-                                self.scratch_pool,
-                            )
-                        ));
-                    }
-                    sequence.end()
-                }
-            }
-            ObjectType::Decimal => serialize_decimal(self.object, serializer),
-            ObjectType::Enum => {
-                let value = match enum_value(self.object, HOLDING) {
-                    Ok(value) => value,
-                    Err(Some(py_error)) => {
-                        return Err(ser::Error::custom(format!(
-                            "Failed to access enum value: {py_error}",
-                        )));
-                    }
-                    Err(None) => return Err(ser::Error::custom(REDO_HOLDING)),
-                };
-                #[allow(clippy::arithmetic_side_effects)]
-                let result = CanonicalPyObject::<HOLDING>::new(
-                    value,
-                    self.recursion_depth + 1,
-                    self.scratch_pool,
-                )
-                .serialize(serializer);
-                unsafe { ffi::Py_DECREF(value) };
-                result
-            }
-            ObjectType::Unknown => {
-                let object_type = unsafe { Py_TYPE(self.object) };
-                Err(ser::Error::custom(format!(
-                    "Unsupported type: '{}'",
-                    get_type_name(object_type)
-                )))
-            }
+        }
+        if node.is_exact_instance_of::<PyInt>() {
+            return serialize_integer(node, serializer);
+        }
+        if node.is_exact_instance_of::<PyFloat>() {
+            return serialize_float(node, serializer);
+        }
+        if node.is_none() {
+            return serializer.serialize_unit();
+        }
+        if node.is_exact_instance_of::<PyBool>() {
+            return serializer.serialize_bool(node.is(PyBool::new(node.py(), true)));
+        }
+        if node.is_exact_instance_of::<PyDict>() {
+            return self.serialize_object(node, serializer);
+        }
+        if node.is_exact_instance_of::<PyList>() {
+            return self.serialize_array(node, serializer);
+        }
+        let (json_type, node) = Pyo3::resolve_enum(node);
+        match json_type {
+            JsonType::String => serializer.serialize_str(&node.as_string().unwrap_or_default()),
+            JsonType::Integer | JsonType::Number => serialize_number(node, serializer),
+            JsonType::Boolean => serializer.serialize_bool(node.as_boolean() == Some(true)),
+            JsonType::Null => serializer.serialize_unit(),
+            JsonType::Object => self.serialize_object(node, serializer),
+            JsonType::Array => self.serialize_array(node, serializer),
         }
     }
 }
 
 #[inline]
-fn initial_output_capacity(object: *mut ffi::PyObject, object_type: ObjectType) -> usize {
+fn serialize_integer<S>(node: Borrowed<'_, '_, PyAny>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    match Pyo3::read_integer(node) {
+        Some(value) => serializer.serialize_i64(value),
+        None => serialize_number_text(node, serializer),
+    }
+}
+
+#[inline]
+fn serialize_float<S>(node: Borrowed<'_, '_, PyAny>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    match node.cast_exact::<PyFloat>().map(|float| float.value()) {
+        // `CanonicalFormatter::write_f64` handles integer-valued conversion
+        Ok(value) if value.is_finite() => serializer.serialize_f64(value),
+        // JSON has no NaN/Infinity: canonicalize to null
+        _ => serializer.serialize_unit(),
+    }
+}
+
+fn serialize_number<S>(node: Borrowed<'_, '_, PyAny>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    if node.is_exact_instance_of::<PyInt>() {
+        serialize_integer(node, serializer)
+    } else if node.is_exact_instance_of::<PyFloat>() {
+        serialize_float(node, serializer)
+    } else {
+        serialize_number_text(node, serializer)
+    }
+}
+
+fn serialize_number_text<S>(node: Borrowed<'_, '_, PyAny>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    let Some(number) = Pyo3::read_number_text(node) else {
+        return serializer.serialize_unit();
+    };
+    let text = number.to_str().unwrap_or_default();
+    let canonical = canonical_number(text);
+    BorrowedNumber(canonical.as_deref().unwrap_or(text)).serialize(serializer)
+}
+
+fn initial_output_capacity(node: Borrowed<'_, '_, PyAny>) -> usize {
     const MIN_CAPACITY: usize = 16;
     const MAX_PREALLOC: usize = 1 << 20; // 1 MiB
 
-    let estimated = match object_type {
-        ObjectType::Dict => {
-            let len = unsafe { dict_len(object) };
-            len.saturating_mul(24).saturating_add(2)
-        }
-        ObjectType::List => {
-            let len = unsafe { pylist_len(object) };
-            len.saturating_mul(12).saturating_add(2)
-        }
-        ObjectType::Tuple => {
-            let len = unsafe { pytuple_len(object) };
-            len.saturating_mul(12).saturating_add(2)
-        }
-        ObjectType::Str => 64,
-        ObjectType::Int | ObjectType::Float | ObjectType::Decimal => 32,
-        ObjectType::Bool | ObjectType::None => 8,
-        ObjectType::Enum | ObjectType::Unknown => MIN_CAPACITY,
+    let estimated = if let Ok(dict) = node.cast::<PyDict>() {
+        dict.len().saturating_mul(24).saturating_add(2)
+    } else if let Ok(list) = node.cast::<PyList>() {
+        list.len().saturating_mul(12).saturating_add(2)
+    } else if let Ok(tuple) = node.cast::<PyTuple>() {
+        tuple.len().saturating_mul(12).saturating_add(2)
+    } else {
+        64
     };
-
     estimated.clamp(MIN_CAPACITY, MAX_PREALLOC)
 }
 
-fn to_canonical_string(object: *mut ffi::PyObject) -> serde_json::Result<String> {
-    let object_type = get_object_type_from_object(object);
-    let scratch_pool = RefCell::new(Vec::new());
-    walk(|holding| {
-        let mut output = Vec::with_capacity(initial_output_capacity(object, object_type));
+fn to_canonical_string(object: Borrowed<'_, '_, PyAny>) -> PyResult<String> {
+    Pyo3::inspect_document(object, || {
+        let mut output = Vec::with_capacity(initial_output_capacity(object));
         let formatter = CanonicalFormatter {
             default: CompactFormatter,
         };
         let mut serializer = serde_json::Serializer::with_formatter(&mut output, formatter);
-        if holding {
-            CanonicalPyObject::<true>::with_obtype(object, object_type, 0, &scratch_pool)
-                .serialize(&mut serializer)?;
-        } else {
-            CanonicalPyObject::<false>::with_obtype(object, object_type, 0, &scratch_pool)
-                .serialize(&mut serializer)?;
+        CanonicalNode {
+            node: object,
+            recursion_depth: 0,
+            scratch_pool: &RefCell::new(Vec::new()),
         }
+        .serialize(&mut serializer)?;
         Ok(unsafe { String::from_utf8_unchecked(output) })
-    })
+    })?
+    .map_err(|error: serde_json::Error| exceptions::PyValueError::new_err(error.to_string()))
 }
 
 /// to_string(object)
@@ -698,6 +333,5 @@ fn to_canonical_string(object: *mut ffi::PyObject) -> serde_json::Result<String>
 /// unsupported type, lone surrogates in strings).
 #[pyfunction(name = "to_string")]
 pub(crate) fn canonical_json_to_string(object: &Bound<'_, PyAny>) -> PyResult<String> {
-    to_canonical_string(object.as_ptr())
-        .map_err(|e| exceptions::PyValueError::new_err(e.to_string()))
+    to_canonical_string(object.as_borrowed())
 }

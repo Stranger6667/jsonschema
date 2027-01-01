@@ -11,10 +11,13 @@ use jsonschema::canonical::{
     UnknownSatisfiabilityReason, UnsatisfiableReason,
 };
 
+use jsonschema::json::Pyo3;
 use pyo3::{
     prelude::*,
     types::{PyDict, PyFrozenSet, PyTuple},
 };
+
+use crate::{callback::catch_raised, retriever::select_retriever};
 
 /// A Python enum mirroring a core one: the same variants, converting both ways, exposing the
 /// core's `snake_case` label as `.value`.
@@ -951,21 +954,19 @@ fn build_options<'r>(
     offline: Option<bool>,
 ) -> PyResult<jsonschema::canonical::CanonicalizeOptions<'r>> {
     let offline = offline.unwrap_or(false);
-    if offline && retriever.is_some() {
-        return Err(pyo3::exceptions::PyValueError::new_err(
-            "`offline` cannot be used together with `retriever`",
-        ));
-    }
     let mut options = jsonschema::canonical::options();
+    if let Some(retriever) = select_retriever(py, retriever, registry, offline)? {
+        options = options.with_retriever(retriever);
+    }
     if let Some(draft) = draft {
         options = options.with_draft(crate::get_draft(draft)?);
     }
     if let Some(formats) = formats {
-        for (name, check) in formats.iter() {
+        for (name, check) in Pyo3::read_options(formats)? {
             options = if check.is_instance_of::<crate::NumberFormat>() {
-                options.with_custom_number_format(name.to_string())
+                options.with_custom_number_format(name)
             } else if check.is_callable() {
-                options.with_custom_format(name.to_string())
+                options.with_custom_format(name)
             } else {
                 return Err(pyo3::exceptions::PyValueError::new_err(format!(
                     "Format checker for '{name}' must be a callable",
@@ -979,17 +980,7 @@ fn build_options<'r>(
     if let Some(ignore_unknown_formats) = ignore_unknown_formats {
         options = options.should_ignore_unknown_formats(ignore_unknown_formats);
     }
-    if let Some(retriever) = retriever {
-        let func = crate::retriever::into_retriever(retriever)?;
-        options = options.with_retriever(crate::retriever::Retriever { func });
-    }
     if let Some(registry) = registry {
-        if retriever.is_none() && !offline {
-            if let Some(registry_retriever) = registry.retriever() {
-                let func = crate::retriever::into_retriever(registry_retriever.bind(py))?;
-                options = options.with_retriever(crate::retriever::Retriever { func });
-            }
-        }
         options = options.with_registry(registry.inner.as_ref());
     }
     if offline {
@@ -1047,8 +1038,7 @@ pub(crate) fn find_unsatisfiable(
         base_uri,
         offline,
     )?;
-    let prepared = options
-        .prepare(&schema_value)
+    let prepared = catch_raised(|| options.prepare(&schema_value))?
         .map_err(|error| canonicalization_error(schema.py(), error))?;
     prepared
         .unsatisfiable()
@@ -1094,8 +1084,7 @@ pub(crate) fn find_unsatisfiable_branches(
         base_uri,
         offline,
     )?;
-    let prepared = options
-        .prepare(&schema_value)
+    let prepared = catch_raised(|| options.prepare(&schema_value))?
         .map_err(|error| canonicalization_error(schema.py(), error))?;
     prepared
         .unsatisfiable_branches()
@@ -1153,8 +1142,7 @@ pub(crate) fn find_always_valid(
         base_uri,
         offline,
     )?;
-    let found = options
-        .prepare(&schema_value)
+    let found = catch_raised(|| options.prepare(&schema_value))?
         .map_err(|error| canonicalization_error(py, error))?
         .always_valid();
     Ok(AlwaysValid {
@@ -1197,8 +1185,7 @@ pub(crate) fn canonicalize(
         base_uri,
         offline,
     )?;
-    options
-        .canonicalize(&schema_value)
+    catch_raised(|| options.canonicalize(&schema_value))?
         .map(|inner| PyCanonicalSchema { inner })
         .map_err(|error| canonicalization_error(schema.py(), error))
 }

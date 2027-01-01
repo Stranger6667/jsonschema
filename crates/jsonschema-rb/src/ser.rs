@@ -1,7 +1,7 @@
 //! Serialization between Ruby values and `serde_json::Value`.
 use jsonschema::{
     canonical::json::{canonical_number, BorrowedNumber},
-    json::magnus_big_decimal_text,
+    json::{magnus_big_decimal_text, Magnus},
 };
 use magnus::{
     error::ErrorType,
@@ -55,11 +55,8 @@ pub fn to_schema_value(ruby: &Ruby, value: Value) -> Result<JsonValue, Error> {
     #[allow(unsafe_code)]
     let value_type = unsafe { RB_TYPE(value.as_raw()) };
     if value_type == ruby_value_type::RUBY_T_STRING {
-        if let Some(rstring) = RString::from_value(value) {
-            // SAFETY: rstring is valid and we're in Ruby VM context
-            #[allow(unsafe_code)]
-            let bytes = unsafe { rstring.as_slice() };
-            if let Ok(parsed) = serde_json::from_slice(bytes) {
+        if let Some(text) = RString::from_value(value).and_then(Magnus::utf8_text) {
+            if let Ok(parsed) = serde_json::from_str(&text) {
                 return Ok(parsed);
             }
         }
@@ -321,12 +318,8 @@ fn utf8_string_from_rstring(
     rstring: RString,
     error_message: &'static str,
 ) -> Result<String, Error> {
-    // SAFETY: rstring is valid and we're in Ruby VM context.
-    #[allow(unsafe_code)]
-    let bytes = unsafe { rstring.as_slice() };
-    std::str::from_utf8(bytes)
-        .map(str::to_owned)
-        .map_err(|_| Error::new(ruby.exception_encoding_error(), error_message))
+    Magnus::utf8_text(rstring)
+        .ok_or_else(|| Error::new(ruby.exception_encoding_error(), error_message))
 }
 
 #[inline]
