@@ -136,8 +136,8 @@ fn holds_exactly(ctx: &CanonicalizationContext, check: impl FnOnce() -> bool) ->
 }
 
 /// The result of a computation that rests on intersections, or `None` where the run could only
-/// approximate one of them, or read a string as satisfying a keyword no checker covers, and the
-/// result proves nothing.
+/// approximate one of them, or decide a string by a keyword no checker covers, and the result
+/// proves nothing.
 pub(crate) fn computed_exactly<T>(
     ctx: &CanonicalizationContext,
     compute: impl FnOnce() -> T,
@@ -7138,7 +7138,10 @@ fn string_leaf_accepts_text(
     };
     let excluded = |checked: Option<bool>, reading: UncheckableKeyword| match (checked, reading) {
         (Some(accepted), _) => Verdict::from_bool(!accepted),
-        (None, UncheckableKeyword::Skipped) => Verdict::Rejects,
+        (None, UncheckableKeyword::Skipped) => {
+            matchers.ctx.record_unchecked_reading();
+            Verdict::Rejects
+        }
         (None, UncheckableKeyword::Undecided) => Verdict::Unknown,
     };
     // A format that asserts nothing accepts every string.

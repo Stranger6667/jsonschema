@@ -172,8 +172,8 @@ pub(crate) struct CanonicalizationContext {
     /// An intersection reached during this run that the canonical form cannot express exactly.
     /// Nodes built around it may already be wrong, so the whole run is discarded rather than the site.
     inexact_intersection: Cell<bool>,
-    /// A string was read as satisfying a keyword no checker covers, which a validator with that
-    /// checker may not agree with. Nothing proven through such a reading holds.
+    /// A string was decided by a keyword no checker covers, which a validator with that checker may
+    /// not agree with. Nothing proven through such a reading holds.
     unchecked_reading: Cell<bool>,
     /// The targets an intersection may read through. Absent while a document is being canonicalized,
     /// where bodies are still arriving.
@@ -716,7 +716,7 @@ impl CanonicalizationContext {
         self.unchecked_reading.set(true);
     }
 
-    /// Run `probe`, reporting whether it read a string as satisfying a keyword no checker covers.
+    /// Run `probe`, reporting whether it decided a string by a keyword no checker covers.
     /// The flag is left as it was.
     pub(crate) fn probe_unchecked<T>(&self, probe: impl FnOnce() -> T) -> (T, bool) {
         let before = self.unchecked_reading.replace(false);

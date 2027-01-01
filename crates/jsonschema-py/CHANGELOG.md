@@ -107,6 +107,7 @@
 - `CanonicalSchema.satisfiability()` answering `EXAMPLE_NOT_FOUND` instead of `NO` for a `$ref` to a recursive definition beside a `type` that the definition does not accept.
 - Two branches per property instead of one in `canonicalize()` output for a `not` over an object with 60 or more required `$ref` properties.
 - `canonicalize()` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
+- Definite `CanonicalSchema.covers()` and `subtract()` results that depend on a `format` without a checker.
 - `canonical.find_always_valid` listing `additionalItems` in Draft 2020-12, which ignores it.
 - `canonicalize()` leaving a whole document unsimplified when merging a recursive definition takes it off its reference cycle.
 - Wrong `CanonicalSchema.covers()` and `canonicalize()` results for some `oneOf`s of overlapping objects and Draft 4 `integer`s.
