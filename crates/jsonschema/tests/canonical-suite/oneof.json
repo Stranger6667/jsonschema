@@ -3110,5 +3110,84 @@
       {"data": {}, "valid": false},
       {"data": 1, "valid": false}
     ]
+  },
+  {
+    "description": "ir: oneOf of objects that share constrained properties",
+    "schemas": [
+      {
+        "oneOf": [
+          {"type": ["null", "boolean", "number", "string", "array"]},
+          {"properties": {"a": {"type": "string"}, "b": {"type": "string"}}, "maxProperties": 3},
+          {"required": ["b", "c", "d"], "maxProperties": 1},
+          {
+            "properties": {
+              "a": {"type": "string"},
+              "b": {"type": "string"},
+              "c": {"type": "null"},
+              "d": {"type": "string"}
+            },
+            "required": ["c", "e", "f"],
+            "maxProperties": 4
+          },
+          {"properties": {"a": {"type": "string"}, "b": {"type": "string"}, "c": {"type": "null"}}}
+        ]
+      }
+    ],
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {
+          "maxProperties": 3,
+          "properties": {
+            "a": {"type": "string"},
+            "b": {"type": "string"},
+            "c": {"type": ["boolean", "number", "string", "array", "object"]}
+          },
+          "required": ["c"],
+          "type": "object"
+        },
+        {
+          "minProperties": 4,
+          "properties": {"a": {"type": "string"}, "b": {"type": "string"}, "c": {"type": "null"}, "e": false},
+          "type": "object"
+        },
+        {
+          "minProperties": 4,
+          "properties": {"a": {"type": "string"}, "b": {"type": "string"}, "c": {"type": "null"}, "f": false},
+          "type": "object"
+        },
+        {
+          "minProperties": 4,
+          "properties": {"a": {"type": "string"}, "b": {"type": "string"}, "c": false},
+          "type": "object"
+        },
+        {
+          "minProperties": 4,
+          "properties": {
+            "a": {"type": "string"},
+            "b": {"type": "string"},
+            "c": {"type": "null"},
+            "d": {"type": ["null", "boolean", "number", "array", "object"]}
+          },
+          "required": ["d"],
+          "type": "object"
+        },
+        {
+          "minProperties": 5,
+          "properties": {"a": {"type": "string"}, "b": {"type": "string"}, "c": {"type": "null"}},
+          "type": "object"
+        }
+      ]
+    },
+    "tests": [
+      {"data": 1, "valid": false},
+      {"data": {}, "valid": false},
+      {"data": {"c": 1}, "valid": true},
+      {"data": {"c": null}, "valid": false},
+      {"data": {"a": 1, "c": 1}, "valid": false},
+      {"data": {"c": null, "e": 1, "f": 1, "g": 1}, "valid": false},
+      {"data": {"c": null, "e": 1, "x": 1, "g": 1}, "valid": true},
+      {"data": {"c": null, "e": 1, "f": 1, "d": 1}, "valid": true}
+    ]
   }
 ]

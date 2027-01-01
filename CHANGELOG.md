@@ -34,6 +34,7 @@
 - `canonicalize` up to 5% faster and `PreparedDocument::canonicalize_at` up to 20% faster for documents with many recursive `$ref`s.
 - `canonicalize` with up to 3x lower peak memory use for schemas with thousands of nested or listed `allOf` branches.
 - `canonicalize` up to 9x faster for long chains of `$ref`s between schemas that each have `unevaluatedProperties` or `unevaluatedItems`.
+- `canonicalize` up to 14x faster for `anyOf` of objects that share many properties.
 - `PreparedDocument::canonicalize_at` up to 20% faster when reading many subschemas of one document with many `$ref`s.
 - `PreparedDocument::canonicalize_at` up to 11% faster and `CanonicalSchema::subtract` up to 14% faster for schemas with recursive `$ref`s.
 

@@ -616,5 +616,34 @@
       {"data": {"a": 1}, "valid": true},
       {"data": 1, "valid": true}
     ]
+  },
+  {
+    "description": "ir: a closed branch inside a sibling that requires a property both constrain alike",
+    "schemas": [
+      {
+        "anyOf": [
+          {"type": "object", "properties": {"a": {"type": "integer"}}, "required": ["a"]},
+          {
+            "type": "object",
+            "properties": {"a": {"type": "integer"}, "b": true},
+            "minProperties": 2,
+            "additionalProperties": false
+          }
+        ]
+      }
+    ],
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {"a": {"type": "integer"}},
+      "required": ["a"],
+      "type": "object"
+    },
+    "tests": [
+      {"data": {"a": 1}, "valid": true},
+      {"data": {"a": 1, "b": 2}, "valid": true},
+      {"data": {"a": 1, "c": 2}, "valid": true},
+      {"data": {"b": 2}, "valid": false},
+      {"data": {"a": "x", "b": 2}, "valid": false}
+    ]
   }
 ]

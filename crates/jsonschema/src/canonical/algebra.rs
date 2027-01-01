@@ -2723,7 +2723,8 @@ fn siblings_of(packed: &[Schema], index: usize) -> Vec<Schema> {
         .collect()
 }
 
-/// The keys the leaves name, sorted, each beside the one leaf naming it when no other does.
+/// The keys the leaves name, sorted, each beside the one leaf naming it when no other does. Keys on
+/// which the leaves agree are left out.
 fn named_keys(leaves: &[ObjectLeaf]) -> Vec<(Arc<str>, Option<usize>)> {
     let mut named: Vec<(&Arc<str>, Option<usize>)> = leaves
         .iter()
@@ -2743,10 +2744,27 @@ fn named_keys(leaves: &[ObjectLeaf]) -> Vec<(Arc<str>, Option<usize>)> {
         }
         repeated
     });
+    let may_agree = leaves.iter().all(containment::is_plain);
     named
         .into_iter()
+        .filter(|(key, _)| !(may_agree && agree_on_key(leaves, key)))
         .map(|(key, sole)| (Arc::clone(key), sole))
         .collect()
+}
+
+/// Whether every leaf has the same entry for the key. Among plain objects such a key decides
+/// nothing: an object that holds it fits the same leaves as one holding an unnamed key instead,
+/// apart from leaves that require it.
+/// ```text
+/// e.g.  anyOf [
+///         {"type": "object", "required": ["a"], "properties": {"c": {"type": "null"}}},
+///         {"type": "object", "required": ["b"], "properties": {"c": {"type": "null"}}}
+///       ]  =>  the leaves agree on "c"
+/// ```
+fn agree_on_key(leaves: &[ObjectLeaf], key: &str) -> bool {
+    let mut entries = leaves.iter().map(|leaf| leaf.properties.get(key));
+    let first = entries.next().flatten();
+    first.is_some() && entries.all(|entry| entry == first)
 }
 
 /// Every key the leaves other than `index` name, sorted and deduplicated.

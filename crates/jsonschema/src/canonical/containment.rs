@@ -521,7 +521,7 @@ pub(crate) fn covers_piece(outer: &Schema, piece: &Schema, ctx: &Canonicalizatio
 }
 
 /// Whether the object holds no keyword but `required`, `properties` and the size bounds.
-fn is_plain(leaf: &ObjectLeaf) -> bool {
+pub(crate) fn is_plain(leaf: &ObjectLeaf) -> bool {
     leaf.property_names.is_none()
         && leaf.pattern_properties.is_empty()
         && leaf.additional.is_none()
