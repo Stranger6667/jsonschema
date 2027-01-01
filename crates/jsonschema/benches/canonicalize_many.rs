@@ -133,6 +133,25 @@ mod bench {
         });
     }
 
+    /// An object joined with a `not` over its required keys: one branch per key, each compared with
+    /// the wide branch beside it.
+    pub(crate) fn bench_negated_required_union(c: &mut Criterion) {
+        let names: Vec<String> = (0..50).map(|index| format!("field{index}")).collect();
+        let properties: Map<String, Value> = names
+            .iter()
+            .map(|name| (name.clone(), json!({"type": "string"})))
+            .collect();
+        let object = options()
+            .canonicalize(&json!({"type": "object", "properties": properties}))
+            .expect("a valid object schema");
+        let constraint = options()
+            .canonicalize(&json!({"not": {"type": "object", "required": names}}))
+            .expect("a valid constraint");
+        c.bench_function("canonicalize_many/negated_required_union", |b| {
+            b.iter_with_large_drop(|| object.union(&constraint).expect("unites"));
+        });
+    }
+
     /// Selection counts worth separating: a few reads cannot amortize work done for the whole
     /// document, many reads can.
     const DEFINITION_COUNTS: [usize; 2] = [3, 40];
@@ -369,6 +388,7 @@ mod bench {
         bench_canonicalize_branches,
         bench_constraint_intersect,
         bench_negated_required_intersect,
+        bench_negated_required_union,
         bench_canonicalize_definitions,
         bench_always_valid,
         bench_unsatisfiable,

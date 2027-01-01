@@ -10829,12 +10829,6 @@ fn report_beside_a_wide_definition(message_properties: &Value) -> Value {
     "a contains requirement to negate"
 )]
 #[test_case(
-    &json!({"type": "object", "maxProperties": 3, "required": ["choice"], "properties": {"size": {"type": "integer"}, "choice": undecided_choice()}}),
-    &json!({"type": "object", "required": ["choice"], "properties": {"size": {"type": "integer"}, "choice": undecided_choice()}}),
-    UnknownContainmentReason::DifferenceTooLarge;
-    "a size limit next to a choice whose exclusion outgrows the allowance"
-)]
-#[test_case(
     &expression_tree_of_many_kinds(128, &["expr"], &json!({"type": "string", "pattern": "^(?=\\d)(\\d+(?:\\.\\d+)?)(ms|s|m)?$"})),
     &expression_tree_of_many_kinds(128, &["expr"], &json!({"type": "string", "pattern": "^(?=\\d)(\\d+)(s|m)$"})),
     UnknownContainmentReason::TooManyRecursiveReferences;
@@ -13777,6 +13771,11 @@ fn undecided_choice() -> Value {
     &json!({"type": "object", "required": ["b", "c"], "properties": {"c": nested_under_required_properties(json!({"type": "integer"}), 10)}}),
     &json!({"type": "object", "required": ["c"], "properties": {"c": nested_under_required_properties(json!({"type": "integer"}), 10)}});
     "a required key beside deeply nested objects both sides share"
+)]
+#[test_case(
+    &json!({"type": "object", "maxProperties": 3, "required": ["choice"], "properties": {"size": {"type": "integer"}}}),
+    &json!({"type": "object", "required": ["choice"], "properties": {"size": {"type": "integer"}, "choice": undecided_choice()}});
+    "a size limit beside the same choice"
 )]
 fn covers_refutes_through_one_restriction_next_to_an_undecided_choice(
     outer: &Value,

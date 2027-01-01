@@ -30,6 +30,7 @@
 - `CanonicalSchema::covers` up to 190x faster for schemas with a long `enum`.
 - `canonicalize` up to 8x faster for `anyOf` with many separate ranges of numbers, string lengths or array lengths.
 - `CanonicalSchema::intersect` and `CanonicalSchema::subtract` up to 800x faster for an object with many properties and a `not` over many required keys.
+- `CanonicalSchema::union` up to 140x faster for an object with many properties and a `not` over many required keys.
 - `canonicalize` up to 5% faster and `PreparedDocument::canonicalize_at` up to 20% faster for documents with many recursive `$ref`s.
 - `canonicalize` with up to 3x lower peak memory use for schemas with thousands of nested or listed `allOf` branches.
 - `PreparedDocument::canonicalize_at` up to 20% faster when reading many subschemas of one document with many `$ref`s.
