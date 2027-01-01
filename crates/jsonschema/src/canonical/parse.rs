@@ -23,8 +23,8 @@ use crate::{
         negate,
         parse::{
             evaluated::{
-                evaluated_beside, evaluated_by, target_of, Arrival, EvaluatedItems,
-                EvaluatedProperties, ReadTargets, ReferenceReads, Target,
+                evaluated_beside, evaluated_by, target_of, Adds, Arrival, Collects, EvaluatedItems,
+                EvaluatedProperties, KnownDefinitions, ReadTargets, ReferenceReads, Target,
             },
             schema_objects::{Isolation, Purpose},
         },
@@ -932,6 +932,8 @@ struct ParseState<'a, 'b> {
     /// The `unevaluated*` nodes whose rewrite is being parsed, outermost first; the outermost is
     /// not kept.
     rewriting: Vec<Option<Map<String, Value>>>,
+    /// What the definitions below `unevaluated*` keywords evaluate.
+    known_definitions: KnownDefinitions,
     /// The alternatives of rewritten nodes whose parts explain the node.
     explaining: AHashSet<usize>,
     /// The schemas a recording parse wrote itself. What is noted about them is keyed by address, so
@@ -1119,6 +1121,7 @@ impl<'a, 'b> ParseState<'a, 'b> {
             keep_next_parts: KeepParts::No,
             kept_parts: AHashMap::default(),
             rewriting: Vec::new(),
+            known_definitions: KnownDefinitions::default(),
             explaining: AHashSet::default(),
             written: Vec::new(),
             isolation: None,
@@ -3560,7 +3563,9 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
             if state.rewriting.iter().flatten().any(|outer| outer == map) {
                 return Ok(Step::Done(None));
             }
-            let Some(degraded) = degrade_unevaluated(map, ctx, &self.scope)? else {
+            let Some(degraded) =
+                degrade_unevaluated(map, ctx, &self.scope, &mut state.known_definitions)?
+            else {
                 return Ok(Step::Done(None));
             };
             return Ok(self.parse_rewrite(degraded, ctx, state, written));
@@ -4557,7 +4562,7 @@ fn body_covers<'v>(
     body: &'v Value,
     base: &Covers<'_>,
     scope: &Scope<'v>,
-    reads: &mut ReferenceReads,
+    reads: &mut ReferenceReads<'_>,
 ) -> Result<Option<(EvaluatedProperties<'v>, EvaluatedItems)>, CanonicalizationError> {
     let property = if base.property.everything {
         Some(EvaluatedProperties::default())
@@ -4582,7 +4587,7 @@ fn reaches_nothing_new(
     body: &Value,
     base: &Covers<'_>,
     scope: &Scope<'_>,
-    reads: &mut ReferenceReads,
+    reads: &mut ReferenceReads<'_>,
 ) -> Result<bool, CanonicalizationError> {
     Ok(body_covers(body, base, scope, reads)?
         .is_some_and(|(property, item)| base.already_reaches(&property, &item)))
@@ -4601,15 +4606,21 @@ enum ConditionalStep<'v, 'a> {
         scoped: bool,
     },
     /// Everything below the definition was read.
-    Leave(&'v Value),
+    Leave {
+        target: &'v Value,
+        /// [`AppliedConditionals::found`] before the definition was read.
+        found: usize,
+    },
 }
 
 /// The conditionals of a schema, its `allOf` branches and its `$ref` target.
-struct AppliedConditionals<'v, 'a, 'b> {
+struct AppliedConditionals<'v, 'a, 'b, 'k> {
     base: &'b Covers<'b>,
-    reads: &'b mut ReferenceReads,
+    reads: &'b mut ReferenceReads<'k>,
     skipped: &'b mut Skipped,
     out: Vec<Conditional>,
+    /// How many of the schemas read hold a conditional, collected or not.
+    found: usize,
     steps: Vec<ConditionalStep<'v, 'a>>,
 }
 
@@ -4618,7 +4629,7 @@ struct AppliedConditionals<'v, 'a, 'b> {
 fn conditionals_of_node(
     map: &Map<String, Value>,
     scope: &Scope<'_>,
-    reads: &mut ReferenceReads,
+    reads: &mut ReferenceReads<'_>,
     base: &Covers<'_>,
     skipped: &mut Skipped,
 ) -> Result<Option<Vec<Conditional>>, CanonicalizationError> {
@@ -4633,7 +4644,7 @@ fn conditionals_of_node(
 fn conditionals_of_body(
     body: &Value,
     scope: &Scope<'_>,
-    reads: &mut ReferenceReads,
+    reads: &mut ReferenceReads<'_>,
     base: &Covers<'_>,
     skipped: &mut Skipped,
 ) -> Result<Option<Vec<Conditional>>, CanonicalizationError> {
@@ -4646,13 +4657,18 @@ fn conditionals_of_body(
     applied.collect()
 }
 
-impl<'v, 'a: 'v, 'b> AppliedConditionals<'v, 'a, 'b> {
-    fn new(base: &'b Covers<'b>, reads: &'b mut ReferenceReads, skipped: &'b mut Skipped) -> Self {
+impl<'v, 'a: 'v, 'b, 'k> AppliedConditionals<'v, 'a, 'b, 'k> {
+    fn new(
+        base: &'b Covers<'b>,
+        reads: &'b mut ReferenceReads<'k>,
+        skipped: &'b mut Skipped,
+    ) -> Self {
         Self {
             base,
             reads,
             skipped,
             out: Vec::new(),
+            found: 0,
             steps: Vec::new(),
         }
     }
@@ -4688,18 +4704,31 @@ impl<'v, 'a: 'v, 'b> AppliedConditionals<'v, 'a, 'b> {
                     Target::Keywords(target, map, target_scope) => {
                         let scoped =
                             scoped || target_scope.base_uri().as_str() != scope.base_uri().as_str();
+                        if self.reads.known(target, Collects::Conditionals) == Some(Adds::Nothing) {
+                            continue;
+                        }
                         match targets.arrive(target, self.reads) {
                             Arrival::Read => {
-                                self.steps.push(ConditionalStep::Leave(target));
+                                self.steps.push(ConditionalStep::Leave {
+                                    target,
+                                    found: self.found,
+                                });
                                 self.read(map, &Rc::new(target_scope), scoped, false)?
                             }
-                            Arrival::Skip => true,
+                            Arrival::Skip => {
+                                self.found += 1;
+                                true
+                            }
                             Arrival::Stop => false,
                         }
                     }
                 },
-                ConditionalStep::Leave(target) => {
+                ConditionalStep::Leave { target, found } => {
                     targets.leave(target);
+                    if self.found == found {
+                        self.reads
+                            .learn(target, Collects::Conditionals, Adds::Nothing);
+                    }
                     true
                 }
             };
@@ -4721,6 +4750,9 @@ impl<'v, 'a: 'v, 'b> AppliedConditionals<'v, 'a, 'b> {
         scoped: bool,
         node_level: bool,
     ) -> Result<bool, CanonicalizationError> {
+        if has_conditional(map) || map.contains_key("anyOf") || map.contains_key("oneOf") {
+            self.found += 1;
+        }
         if let Some(Value::Object(entries)) = map.get("dependentSchemas") {
             for (key, consequent) in entries {
                 if !hoistable(consequent, scoped, scope.draft()) {
@@ -4856,7 +4888,7 @@ impl Ran {
 fn run_once(
     body: Option<&Value>,
     scope: &Scope<'_>,
-    reads: &mut ReferenceReads,
+    reads: &mut ReferenceReads<'_>,
     base: &Covers<'_>,
     skipped: &mut Skipped,
 ) -> Result<Option<Ran>, CanonicalizationError> {
@@ -4885,7 +4917,7 @@ fn expand_cases(
     mut pending: Vec<Conditional>,
     ctx: &CanonicalizationContext,
     scope: &Scope<'_>,
-    reads: &mut ReferenceReads,
+    reads: &mut ReferenceReads<'_>,
     base: &Covers<'_>,
     skipped: &mut Skipped,
     out: &mut Vec<Vec<Value>>,
@@ -5120,15 +5152,16 @@ fn split_conditionals(
     map: &Map<String, Value>,
     ctx: &CanonicalizationContext,
     scope: &Scope<'_>,
-    reads: &mut ReferenceReads,
+    known: &mut KnownDefinitions,
 ) -> Result<Split, CanonicalizationError> {
     // Read off the node's own keywords and its siblings - never off the `unevaluated*` being split,
     // which reaches everything only once the split has decided what ran. Reading less than the node
     // truly reaches only keeps a case that was not needed.
     let mut base = Covers {
-        property: evaluated_beside(map, scope, true, &mut ReferenceReads::new())?
+        property: evaluated_beside(map, scope, true, &mut ReferenceReads::new(known))?
             .unwrap_or_default(),
-        item: evaluated_beside(map, scope, true, &mut ReferenceReads::new())?.unwrap_or_default(),
+        item: evaluated_beside(map, scope, true, &mut ReferenceReads::new(known))?
+            .unwrap_or_default(),
     };
     base.property.add_named(map);
     base.property.everything |= map.contains_key("additionalProperties");
@@ -5144,6 +5177,7 @@ fn split_conditionals(
     base.property.everything |= !map.contains_key("unevaluatedProperties");
     base.item.everything |= !map.contains_key("unevaluatedItems");
     let mut skipped = Skipped::default();
+    let reads = &mut ReferenceReads::new(known);
     let Some(conditionals) = conditionals_of_node(map, scope, reads, &base, &mut skipped)? else {
         return Ok(Split::Declined);
     };
@@ -5270,6 +5304,7 @@ fn degrade_unevaluated(
     map: &Map<String, Value>,
     ctx: &CanonicalizationContext,
     scope: &Scope<'_>,
+    known: &mut KnownDefinitions,
 ) -> Result<Option<Rewrite>, CanonicalizationError> {
     let in_place = |schema| Rewrite {
         schema,
@@ -5295,9 +5330,9 @@ fn degrade_unevaluated(
     if has_unresolved_applicator(map, draft) {
         return Ok(None);
     }
-    match split_conditionals(map, ctx, scope, &mut ReferenceReads::new())? {
+    match split_conditionals(map, ctx, scope, known)? {
         Split::Untouched { neutralized } => {
-            Ok(degrade_plain(map, scope, neutralized)?.map(in_place))
+            Ok(degrade_plain(map, scope, neutralized, known)?.map(in_place))
         }
         Split::Declined => Ok(None),
         Split::Variants {
@@ -5306,7 +5341,7 @@ fn degrade_unevaluated(
         } => {
             let mut degraded = Vec::with_capacity(variants.len());
             for variant in &variants {
-                let Some(variant) = degrade_plain(variant, scope, true)? else {
+                let Some(variant) = degrade_plain(variant, scope, true, known)? else {
                     return Ok(None);
                 };
                 degraded.push(variant);
@@ -5326,8 +5361,9 @@ fn degrade_plain(
     map: &Map<String, Value>,
     scope: &Scope<'_>,
     is_split: bool,
+    known: &mut KnownDefinitions,
 ) -> Result<Option<Value>, CanonicalizationError> {
-    let mut reads = ReferenceReads::new();
+    let mut reads = ReferenceReads::new(known);
     let draft = scope.draft();
     let mut degraded = map.clone();
     // A local `additionalProperties` leaves nothing unevaluated, so the sibling is inert - and

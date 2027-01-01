@@ -3789,5 +3789,133 @@
       {"data": ["a", "b"], "valid": true},
       {"data": [1, "b"], "valid": false}
     ]
+  },
+  {
+    "description": "ir: unevaluatedProperties beside a reference to a definition read before under another name",
+    "schema": {
+      "properties": {
+        "x": {"allOf": [{"$ref": "#/$defs/named"}, {"$ref": "#/$defs/alias"}], "unevaluatedProperties": false},
+        "y": {"allOf": [{"$ref": "#/$defs/alias"}], "unevaluatedProperties": false}
+      },
+      "$defs": {
+        "alias": {"$ref": "#/$defs/named"},
+        "named": {"properties": {"a": {}}}
+      }
+    },
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {"type": ["null", "boolean", "number", "string", "array"]},
+        {
+          "type": "object",
+          "properties": {
+            "x": {
+              "anyOf": [
+                {"type": ["null", "boolean", "number", "string", "array"]},
+                {"type": "object", "propertyNames": {"const": "a"}}
+              ]
+            },
+            "y": {
+              "anyOf": [
+                {"type": ["null", "boolean", "number", "string", "array"]},
+                {"type": "object", "propertyNames": {"const": "a"}}
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "tests": [
+      {"data": {"x": {"a": 1}}, "valid": true},
+      {"data": {"x": {"b": 1}}, "valid": false},
+      {"data": {"y": {"a": 1}}, "valid": true},
+      {"data": {"y": {"b": 1}}, "valid": false}
+    ]
+  },
+  {
+    "description": "ir: unevaluatedProperties beside a reference to a definition read before beside additionalProperties",
+    "schema": {
+      "properties": {
+        "x": {"allOf": [{"$ref": "#/$defs/named"}], "unevaluatedProperties": false},
+        "y": {"allOf": [{"additionalProperties": true}, {"$ref": "#/$defs/alias"}], "unevaluatedProperties": false},
+        "z": {"allOf": [{"$ref": "#/$defs/alias"}], "unevaluatedProperties": false}
+      },
+      "$defs": {
+        "alias": {"$ref": "#/$defs/named"},
+        "named": {"properties": {"a": {}}}
+      }
+    },
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {"type": ["null", "boolean", "number", "string", "array"]},
+        {
+          "type": "object",
+          "properties": {
+            "x": {
+              "anyOf": [
+                {"type": ["null", "boolean", "number", "string", "array"]},
+                {"type": "object", "propertyNames": {"const": "a"}}
+              ]
+            },
+            "y": {"$ref": "#/$defs/alias"},
+            "z": {
+              "anyOf": [
+                {"type": ["null", "boolean", "number", "string", "array"]},
+                {"type": "object", "propertyNames": {"const": "a"}}
+              ]
+            }
+          }
+        }
+      ],
+      "$defs": {"alias": {"$ref": "#/$defs/named"}, "named": true}
+    },
+    "tests": [
+      {"data": {"y": {"b": 1}}, "valid": true},
+      {"data": {"z": {"a": 1}}, "valid": true},
+      {"data": {"z": {"b": 1}}, "valid": false}
+    ]
+  },
+  {
+    "description": "ir: unevaluatedProperties beside a reference to a conditional read before under another name",
+    "schema": {
+      "properties": {
+        "x": {"allOf": [{"$ref": "#/$defs/conditional"}, {"$ref": "#/$defs/alias"}], "unevaluatedProperties": false},
+        "y": {"allOf": [{"$ref": "#/$defs/alias"}], "unevaluatedProperties": false}
+      },
+      "$defs": {
+        "alias": {"$ref": "#/$defs/conditional"},
+        "conditional": {"if": {"required": ["a"]}, "then": {"properties": {"a": {}}}}
+      }
+    },
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {"type": ["null", "boolean", "number", "string", "array"]},
+        {
+          "type": "object",
+          "properties": {
+            "x": {
+              "anyOf": [
+                {"type": ["null", "boolean", "number", "string", "array"]},
+                {"type": "object", "propertyNames": {"const": "a"}}
+              ]
+            },
+            "y": {
+              "anyOf": [
+                {"type": ["null", "boolean", "number", "string", "array"]},
+                {"type": "object", "propertyNames": {"const": "a"}}
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "tests": [
+      {"data": {"x": {"a": 1}}, "valid": true},
+      {"data": {"x": {"b": 1}}, "valid": false},
+      {"data": {"y": {"a": 1}}, "valid": true},
+      {"data": {"y": {"b": 1}}, "valid": false}
+    ]
   }
 ]

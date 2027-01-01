@@ -80,6 +80,55 @@ fn unsupported_document_round_trips_verbatim(schema: &Value) {
     assert!(matches!(canonical.view(), CanonicalView::Raw(_)));
 }
 
+// `a` reads every shared definition first, which leaves `b` few reads for its `anyOf`.
+#[test]
+fn unevaluated_properties_beside_an_any_of_past_the_read_limit() {
+    let all_of = |prefix: &str, count: usize| {
+        let references: Vec<Value> = (0..count)
+            .map(|index| json!({"$ref": format!("#/$defs/{prefix}{index}")}))
+            .collect();
+        json!({"allOf": references})
+    };
+    let mut definitions = Map::new();
+    for group in 0..100 {
+        let prefix = format!("shared{group}-");
+        for index in 0..98 {
+            definitions.insert(
+                format!("{prefix}{index}"),
+                json!({"properties": {"shared": {}}}),
+            );
+        }
+        definitions.insert(format!("shared{group}"), all_of(&prefix, 98));
+    }
+    definitions.insert("shared".to_string(), all_of("shared", 100));
+    for index in 0..100 {
+        definitions.insert(format!("own{index}"), json!({"properties": {"own": {}}}));
+    }
+    definitions.insert("own".to_string(), all_of("own", 100));
+    assert_validation_parity(
+        &json!({
+            "properties": {
+                "a": {"allOf": [{"$ref": "#/$defs/shared"}], "unevaluatedProperties": false},
+                "b": {
+                    "allOf": [
+                        {"$ref": "#/$defs/shared"},
+                        {"anyOf": [{"$ref": "#/$defs/own"}, {"$ref": "#/$defs/own"}]}
+                    ],
+                    "if": {"required": ["x"]},
+                    "then": {"required": ["y"]},
+                    "unevaluatedProperties": false
+                }
+            },
+            "$defs": definitions
+        }),
+        &[
+            json!({"b": {"own": 1}}),
+            json!({"b": {"shared": 1}}),
+            json!({"b": {"other": 1}}),
+        ],
+    );
+}
+
 // Each condition doubles the cases `unevaluatedProperties` has to be read in.
 fn independent_conditions(prefix: &str, count: usize) -> Vec<Value> {
     (0..count)
