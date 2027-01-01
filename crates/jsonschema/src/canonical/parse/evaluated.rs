@@ -19,13 +19,18 @@ pub(super) enum Reach {
 }
 
 /// The properties or the items evaluated in one place.
-pub(super) trait Evaluated<'v>: Default + PartialEq {
+pub(super) trait Evaluated<'v>: Clone + Default + PartialEq {
+    /// What is collected where no conditional may be read past, and where it may.
+    const COLLECTED: [Collects; 2];
+
     fn read(&mut self, map: &'v Map<String, Value>, draft: Draft) -> Reach;
-    fn merge(&mut self, other: &Self);
+    fn merge(&mut self, other: Self);
+    fn is_everything(&self) -> bool;
+    fn everything() -> Self;
 }
 
 /// The keys an in-place applicator evaluates beside an `unevaluatedProperties`.
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct EvaluatedProperties<'v> {
     /// Every key is evaluated, leaving the `unevaluatedProperties` inert. None is named then.
     pub(super) everything: bool,
@@ -48,16 +53,11 @@ impl<'v> EvaluatedProperties<'v> {
             }
         }
     }
-
-    fn everything() -> Self {
-        Self {
-            everything: true,
-            ..Self::default()
-        }
-    }
 }
 
 impl<'v> Evaluated<'v> for EvaluatedProperties<'v> {
+    const COLLECTED: [Collects; 2] = [Collects::Properties, Collects::PropertiesPastConditionals];
+
     fn read(&mut self, map: &'v Map<String, Value>, _: Draft) -> Reach {
         // `additionalProperties` is never rewritten, so its presence is a stable "everything".
         if map.contains_key("additionalProperties") {
@@ -72,19 +72,30 @@ impl<'v> Evaluated<'v> for EvaluatedProperties<'v> {
         Reach::Open
     }
 
-    fn merge(&mut self, other: &Self) {
+    fn merge(&mut self, other: Self) {
         if other.everything {
             *self = Self::everything();
         }
         if !self.everything {
-            self.keys.extend(&other.keys);
-            self.patterns.extend(&other.patterns);
+            self.keys.extend(other.keys);
+            self.patterns.extend(other.patterns);
+        }
+    }
+
+    fn is_everything(&self) -> bool {
+        self.everything
+    }
+
+    fn everything() -> Self {
+        Self {
+            everything: true,
+            ..Self::default()
         }
     }
 }
 
 /// The indexes an in-place applicator evaluates beside an `unevaluatedItems`.
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct EvaluatedItems {
     /// Every index is evaluated, leaving the `unevaluatedItems` inert. The prefix is empty then.
     pub(super) everything: bool,
@@ -98,16 +109,11 @@ impl EvaluatedItems {
             self.prefix = self.prefix.max(length);
         }
     }
-
-    fn everything() -> Self {
-        Self {
-            everything: true,
-            prefix: 0,
-        }
-    }
 }
 
 impl Evaluated<'_> for EvaluatedItems {
+    const COLLECTED: [Collects; 2] = [Collects::Items, Collects::ItemsPastConditionals];
+
     fn read(&mut self, map: &Map<String, Value>, draft: Draft) -> Reach {
         // `contains` marks the indexes it matches, which no prefix length expresses.
         if keywords::contains_evaluates_items(draft) && map.contains_key("contains") {
@@ -141,27 +147,77 @@ impl Evaluated<'_> for EvaluatedItems {
         Reach::Open
     }
 
-    fn merge(&mut self, other: &Self) {
+    fn merge(&mut self, other: Self) {
         if other.everything {
             *self = Self::everything();
         }
         self.add_prefix(other.prefix);
     }
+
+    fn is_everything(&self) -> bool {
+        self.everything
+    }
+
+    fn everything() -> Self {
+        Self {
+            everything: true,
+            prefix: 0,
+        }
+    }
 }
 
-/// Reference reads one `unevaluated*` computation may still perform before the document is left
-/// `Raw`.
-pub(super) struct ReferenceReads(u32);
+/// What a walk over definitions collects.
+#[derive(Clone, Copy)]
+pub(super) enum Collects {
+    Properties,
+    PropertiesPastConditionals,
+    Items,
+    ItemsPastConditionals,
+    Conditionals,
+}
 
-impl ReferenceReads {
-    pub(super) fn new() -> Self {
-        Self(10_000)
+/// What a definition read to its end adds to a walk that reaches it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Adds {
+    Nothing,
+    /// Every property or every item.
+    Everything,
+    /// Something that only reading it again tells.
+    Something,
+}
+
+/// The definitions of one document read to their end, by address. Such a definition leads neither
+/// back to itself nor to a schema that cannot be read, so this holds wherever it is reached from.
+#[derive(Default)]
+pub(super) struct KnownDefinitions(AHashMap<usize, [Option<Adds>; 5]>);
+
+/// Reference reads one `unevaluated*` computation may still perform before the document is left
+/// `Raw`. A definition known to add nothing new needs none.
+pub(super) struct ReferenceReads<'k> {
+    /// `None` once a read was refused.
+    left: Option<u32>,
+    known: &'k mut KnownDefinitions,
+}
+
+impl<'k> ReferenceReads<'k> {
+    pub(super) fn new(known: &'k mut KnownDefinitions) -> Self {
+        Self {
+            left: Some(10_000),
+            known,
+        }
     }
 
     fn take(&mut self) -> bool {
-        let left = self.0.checked_sub(1);
-        self.0 = left.unwrap_or(0);
-        left.is_some()
+        self.left = self.left.and_then(|left| left.checked_sub(1));
+        self.left.is_some()
+    }
+
+    pub(super) fn known(&self, target: &Value, collects: Collects) -> Option<Adds> {
+        self.known.0.get(&address(target))?[collects as usize]
+    }
+
+    pub(super) fn learn(&mut self, target: &Value, collects: Collects, adds: Adds) {
+        self.known.0.entry(address(target)).or_default()[collects as usize] = Some(adds);
     }
 }
 
@@ -209,7 +265,7 @@ pub(super) enum Arrival {
 }
 
 impl ReadTargets {
-    pub(super) fn arrive(&mut self, target: &Value, reads: &mut ReferenceReads) -> Arrival {
+    pub(super) fn arrive(&mut self, target: &Value, reads: &mut ReferenceReads<'_>) -> Arrival {
         match self.0.get(&address(target)) {
             Some(Progress::Reading) => return Arrival::Stop,
             Some(Progress::Read) => return Arrival::Skip,
@@ -234,24 +290,65 @@ enum Step<'v, 'a> {
     /// The branches of an `anyOf` or `oneOf`.
     Alternatives(&'v Value, Rc<Scope<'a>>),
     /// Everything below the definition was read.
-    Leave(&'v Value),
+    Leave {
+        target: &'v Value,
+        /// [`Collected::additions`] before the definition was read.
+        additions: usize,
+        /// Whether everything was evaluated without it.
+        was_everything: bool,
+    },
 }
 
 /// What was collected for one schema.
 struct Collected<C> {
     evaluated: C,
+    /// How many of the schemas read evaluate something, whether or not another one does as well.
+    additions: usize,
     targets: ReadTargets,
     /// The conditionals were split into cases, so they are read past. So are the alternatives whose
     /// branches disagree.
     is_split: bool,
 }
 
-impl<C: Default> Collected<C> {
+impl<'v, C: Evaluated<'v>> Collected<C> {
     fn new(is_split: bool) -> Self {
         Self {
             evaluated: C::default(),
+            additions: 0,
             targets: ReadTargets::default(),
             is_split,
+        }
+    }
+
+    fn collects(&self) -> Collects {
+        C::COLLECTED[usize::from(self.is_split)]
+    }
+
+    fn add(&mut self, evaluated: C) {
+        if evaluated == C::default() {
+            return;
+        }
+        self.additions += 1;
+        if self.evaluated == C::default() {
+            self.evaluated = evaluated;
+        } else {
+            self.evaluated.merge(evaluated);
+        }
+    }
+
+    /// Add what `target` is known to evaluate. `false` where it has to be read for that.
+    fn add_known(&mut self, target: &Value, reads: &ReferenceReads<'_>) -> bool {
+        match reads.known(target, self.collects()) {
+            Some(Adds::Nothing) => true,
+            Some(Adds::Everything) => {
+                self.add(C::everything());
+                true
+            }
+            Some(Adds::Something) if self.evaluated.is_everything() => {
+                self.additions += 1;
+                true
+            }
+            Some(Adds::Something) | None => false,
         }
     }
 }
@@ -284,7 +381,7 @@ struct Walk<'v, 'a, C> {
 pub(super) fn evaluated_by<'v, 'a: 'v, C: Evaluated<'v>>(
     body: &'v Value,
     scope: &Scope<'a>,
-    reads: &mut ReferenceReads,
+    reads: &mut ReferenceReads<'_>,
 ) -> Result<Option<C>, CanonicalizationError> {
     let mut walk = Walk::new(false);
     walk.steps.push(Step::Schema(body, Rc::new(scope.clone())));
@@ -298,7 +395,7 @@ pub(super) fn evaluated_beside<'v, 'a: 'v, C: Evaluated<'v>>(
     map: &'v Map<String, Value>,
     scope: &Scope<'a>,
     is_split: bool,
-    reads: &mut ReferenceReads,
+    reads: &mut ReferenceReads<'_>,
 ) -> Result<Option<C>, CanonicalizationError> {
     let mut walk = Walk::new(is_split);
     walk.read_applicators(map, &Rc::new(scope.clone()));
@@ -315,7 +412,7 @@ impl<'v, 'a: 'v, C: Evaluated<'v>> Walk<'v, 'a, C> {
         }
     }
 
-    fn run(mut self, reads: &mut ReferenceReads) -> Result<Option<C>, CanonicalizationError> {
+    fn run(mut self, reads: &mut ReferenceReads<'_>) -> Result<Option<C>, CanonicalizationError> {
         loop {
             let waiting = self.alternatives.last().map_or(0, |inside| inside.waiting);
             let is_readable = if self.steps.len() > waiting {
@@ -326,7 +423,8 @@ impl<'v, 'a: 'v, C: Evaluated<'v>> Walk<'v, 'a, C> {
             } else {
                 return Ok(Some(self.collected.evaluated));
             };
-            if !is_readable && !self.leave_alternatives() {
+            // Alternatives left for the lack of reads may evaluate something.
+            if !is_readable && (reads.left.is_none() || !self.leave_alternatives()) {
                 return Ok(None);
             }
         }
@@ -336,7 +434,7 @@ impl<'v, 'a: 'v, C: Evaluated<'v>> Walk<'v, 'a, C> {
     fn advance(
         &mut self,
         step: Step<'v, 'a>,
-        reads: &mut ReferenceReads,
+        reads: &mut ReferenceReads<'_>,
     ) -> Result<bool, CanonicalizationError> {
         match step {
             Step::Schema(schema, scope) => match schema {
@@ -352,19 +450,41 @@ impl<'v, 'a: 'v, C: Evaluated<'v>> Walk<'v, 'a, C> {
                 Target::Boolean => Ok(true),
                 Target::Unreadable => Ok(false),
                 Target::Keywords(target, map, scope) => {
+                    if self.collected.add_known(target, reads) {
+                        return Ok(true);
+                    }
                     Ok(match self.collected.targets.arrive(target, reads) {
                         Arrival::Read => {
-                            self.steps.push(Step::Leave(target));
+                            self.steps.push(Step::Leave {
+                                target,
+                                additions: self.collected.additions,
+                                was_everything: self.collected.evaluated.is_everything(),
+                            });
                             self.read(map, &Rc::new(scope))
                         }
-                        Arrival::Skip => true,
+                        Arrival::Skip => {
+                            self.collected.additions += 1;
+                            true
+                        }
                         Arrival::Stop => false,
                     })
                 }
             },
             Step::Alternatives(branches, scope) => Ok(self.enter_alternatives(branches, scope)),
-            Step::Leave(target) => {
+            Step::Leave {
+                target,
+                additions,
+                was_everything,
+            } => {
                 self.collected.targets.leave(target);
+                let adds = if self.collected.additions == additions {
+                    Adds::Nothing
+                } else if !was_everything && self.collected.evaluated.is_everything() {
+                    Adds::Everything
+                } else {
+                    Adds::Something
+                };
+                reads.learn(target, self.collected.collects(), adds);
                 Ok(true)
             }
         }
@@ -377,7 +497,10 @@ impl<'v, 'a: 'v, C: Evaluated<'v>> Walk<'v, 'a, C> {
         {
             return false;
         }
-        match self.collected.evaluated.read(map, draft) {
+        let mut evaluated = C::default();
+        let reach = evaluated.read(map, draft);
+        self.collected.add(evaluated);
+        match reach {
             Reach::Undecided => false,
             Reach::Complete => true,
             Reach::Open => {
@@ -409,7 +532,7 @@ impl<'v, 'a: 'v, C: Evaluated<'v>> Walk<'v, 'a, C> {
         let address = address(branches);
         match self.agreed.get(&address) {
             Some(Some(agreed)) => {
-                self.collected.evaluated.merge(agreed);
+                self.collected.add(C::clone(agreed));
                 return true;
             }
             Some(None) => return self.collected.is_split,
@@ -439,7 +562,7 @@ impl<'v, 'a: 'v, C: Evaluated<'v>> Walk<'v, 'a, C> {
         } else {
             self.collected = inside.outer;
             let agreed = inside.agreed.unwrap_or_default();
-            self.collected.evaluated.merge(&agreed);
+            self.collected.add(agreed.clone());
             self.agreed.insert(inside.address, Some(Rc::new(agreed)));
         }
     }
