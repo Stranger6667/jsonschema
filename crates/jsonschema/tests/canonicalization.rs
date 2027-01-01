@@ -9003,6 +9003,19 @@ fn hash_ignores_the_definition_map() {
 #[test_case(&json!({"const": "A"}), &json!({"const": "B"}), &json!({"not": {}}); "disjoint constants simplify to false")]
 #[test_case(&json!({"type": "string", "maxLength": 3}), &json!({"type": "string", "pattern": "^VC-[0-9]{4}$"}), &json!({"not": {}}); "pattern longer than maxLength simplifies to false")]
 #[test_case(&json!({"type": "string", "minLength": 1, "maxLength": 8}), &json!({"type": "string", "pattern": "^BK-"}), &json!({"type": "string", "minLength": 1, "maxLength": 8, "pattern": "^BK-"}); "pattern fitting the lengths stays")]
+#[test_case(
+    &json!({"$defs": {"text": {"type": "string", "minLength": 1}}, "type": "object", "properties": {"a": {"$ref": "#/$defs/text"}}}),
+    &json!({"not": {"type": "object", "required": ["b", "c"], "properties": {"a": {"maxLength": 4}}}}),
+    &json!({
+        "$defs": {"text": {"type": "string", "minLength": 1}},
+        "anyOf": [
+            {"type": "object", "properties": {"a": {"anyOf": [{"type": "string", "minLength": 5}, {"$ref": "#/$defs/text"}]}, "b": false}},
+            {"type": "object", "properties": {"a": {"anyOf": [{"type": "string", "minLength": 5}, {"$ref": "#/$defs/text"}]}, "c": false}},
+            {"type": "object", "required": ["a"], "properties": {"a": {"type": "string", "minLength": 5}}}
+        ]
+    });
+    "an entry beside a reference it does not read"
+)]
 fn intersect_simplifies(left: &Value, right: &Value, expected: &Value) {
     let left = canonicalize(left).expect("canonicalizes");
     let right = canonicalize(right).expect("canonicalizes");
@@ -9014,6 +9027,31 @@ fn intersect_simplifies(left: &Value, right: &Value, expected: &Value) {
     assert_eq!(
         left.intersect(&right).expect("intersects").to_json_schema(),
         Value::Object(expected)
+    );
+}
+
+#[test]
+fn negated_object_with_many_required_references_has_one_branch_per_key() {
+    let keys: Vec<String> = (0..60).map(|index| format!("k{index:02}")).collect();
+    let properties: Map<String, Value> = keys
+        .iter()
+        .map(|key| (key.clone(), json!({"$ref": "#/$defs/text"})))
+        .collect();
+    let canonical = canonicalize(&json!({
+        "$defs": {"text": {"type": "string", "minLength": 2}},
+        "not": {"type": "object", "required": keys, "properties": properties}
+    }))
+    .expect("canonicalizes");
+    let mut branches = vec![json!({"type": ["null", "boolean", "number", "string", "array"]})];
+    branches.extend(keys.iter().map(|key| {
+        json!({"type": "object", "properties": {key: {"anyOf": [
+            {"type": ["null", "boolean", "number", "array", "object"]},
+            {"type": "string", "maxLength": 1}
+        ]}}})
+    }));
+    assert_eq!(
+        canonical.to_json_schema(),
+        json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": branches})
     );
 }
 
