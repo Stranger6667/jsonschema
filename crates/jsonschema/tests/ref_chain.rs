@@ -13,6 +13,11 @@ use test_case::test_case;
 const CHAIN_LENGTH: usize = 1000;
 /// Stack of the thread that builds or drops the validator: far below what one frame per hop would need.
 const SMALL_STACK_SIZE: usize = 256 * 1024;
+/// The same for chains under `unevaluatedProperties` and `unevaluatedItems`, which compile through
+/// larger frames.
+const SMALL_UNEVALUATED_STACK_SIZE: usize = 1024 * 1024;
+/// Enough to validate such a chain in a debug build, which takes stack for each definition.
+const VALIDATION_STACK_SIZE: usize = 16 * 1024 * 1024;
 /// Definitions in a `$ref` cycle that deferred targets enter again.
 const CYCLE_LENGTH: usize = 64;
 /// Levels of the nested objects a `$ref` cycle walks.
@@ -26,6 +31,10 @@ enum Hop {
     Property,
     AllOf,
     Bare,
+    /// `allOf` beside `unevaluatedProperties` and `unevaluatedItems`.
+    Unevaluated,
+    /// The same one level below the definition.
+    NestedUnevaluated,
 }
 
 /// A schema whose definitions `C0` to `C{CHAIN_LENGTH - 1}` each refer to the next; the last is a string.
@@ -49,6 +58,10 @@ impl Sorted {
     }
 }
 
+fn unevaluated(next: &Value) -> Value {
+    json!({"allOf": [next], "unevaluatedProperties": false, "unevaluatedItems": false})
+}
+
 /// A chain like `chain`, with the definition at each position named by `name`.
 fn chain_named(hop: Hop, name: impl Fn(usize) -> String) -> Value {
     let mut definitions = Map::new();
@@ -62,6 +75,8 @@ fn chain_named(hop: Hop, name: impl Fn(usize) -> String) -> Value {
             Hop::Property => json!({"type": "object", "properties": {"next": next}}),
             Hop::AllOf => json!({"allOf": [next]}),
             Hop::Bare => next,
+            Hop::Unevaluated => unevaluated(&next),
+            Hop::NestedUnevaluated => json!({"allOf": [unevaluated(&next)]}),
         };
         definitions.insert(name(idx), definition);
     }
@@ -103,8 +118,12 @@ fn cycle_entered_from_every_definition() -> Value {
 }
 
 fn on_small_stack<T: Send + 'static>(task: impl FnOnce() -> T + Send + 'static) -> T {
+    on_stack(SMALL_STACK_SIZE, task)
+}
+
+fn on_stack<T: Send + 'static>(size: usize, task: impl FnOnce() -> T + Send + 'static) -> T {
     std::thread::Builder::new()
-        .stack_size(SMALL_STACK_SIZE)
+        .stack_size(size)
         .spawn(task)
         .expect("the thread starts")
         .join()
@@ -160,6 +179,24 @@ fn long_ref_chain_compiles_on_small_stack(
 fn long_ref_chain_drops_on_small_stack(hop: Hop) {
     let validator = jsonschema::validator_for(&chain(hop)).expect("the chain compiles");
     on_small_stack(move || drop(validator));
+}
+
+#[test_case(Hop::AllOf; "in the root only")]
+#[test_case(Hop::Unevaluated; "in every definition")]
+#[test_case(Hop::NestedUnevaluated; "below every definition")]
+fn long_unevaluated_chain_builds_and_drops_on_small_stack(hop: Hop) {
+    let mut schema = chain(hop);
+    schema["unevaluatedProperties"] = json!(false);
+    schema["unevaluatedItems"] = json!(false);
+    let validator = on_stack(SMALL_UNEVALUATED_STACK_SIZE, move || {
+        jsonschema::validator_for(&schema).expect("the chain compiles")
+    });
+    let validator = on_stack(VALIDATION_STACK_SIZE, move || {
+        assert!(validator.is_valid(&json!("chain")));
+        assert!(!validator.is_valid(&json!(1)));
+        validator
+    });
+    on_stack(SMALL_UNEVALUATED_STACK_SIZE, move || drop(validator));
 }
 
 #[test]

@@ -283,6 +283,9 @@ const MAX_NESTED_REF_COMPILATIONS: usize = 8;
 /// before the next goes to the worklist; each takes a few KiB of stack.
 const MAX_NESTED_EVALUATED_TARGETS: usize = 8;
 
+/// The round of a deferred target until it compiles, later than any started one.
+const NOT_STARTED: usize = usize::MAX;
+
 /// Compiles the validators of an `unevaluatedProperties` or `unevaluatedItems` `$ref` target into
 /// its cell.
 pub(crate) type FillEvaluatedTarget<'a, F, V> = fn(
@@ -355,8 +358,8 @@ impl<F: Json> Clone for InProgressTarget<F> {
 ///
 /// Round 0 is the schema, each later round one deferred target. A final node reaches only
 /// compiled nodes and no deferred target: no `$ref` cycle passes through it, and owning it keeps
-/// no later round alive, so any round may own it. Only its own round owns a node that is not final,
-/// and only earlier rounds own a deferred target, so `Arc` edges form no cycle.
+/// no later round alive, so any round may own it. A node that is not final is owned only by its own
+/// round and the rounds before it, as a deferred target is, so `Arc` edges form no cycle.
 struct CachedNode<F: Json> {
     node: SchemaNode<F>,
     round: usize,
@@ -385,7 +388,7 @@ pub(crate) enum CachedTarget<F: Json> {
 
 /// A node found for a `$ref` target and whether its referrer may own it.
 pub(crate) enum TargetNode<F: Json> {
-    /// Compiled in the current round, or final.
+    /// Compiled in this round or a later one, or final.
     Owned(SchemaNode<F>),
     /// A node from an earlier round that is not final; the tree owns it.
     Shared(SchemaNode<F>),
@@ -427,6 +430,9 @@ struct SharedContextState<'a, F: Json = SerdeJson> {
     nested_ref_compilations: Cell<usize>,
     /// `unevaluatedProperties` and `unevaluatedItems` `$ref` targets compiling on the call stack.
     nested_evaluated_targets: Cell<usize>,
+    /// Whether a keyword up the call stack is compiling the deferred targets.
+    compiles_deferred_property_targets: Cell<bool>,
+    compiles_deferred_items_targets: Cell<bool>,
     deferred_property_targets: RefCell<
         Vec<DeferredEvaluatedTarget<'a, F, PropertyValidatorsPendingKey, PropertyValidators<F>>>,
     >,
@@ -434,7 +440,10 @@ struct SharedContextState<'a, F: Json = SerdeJson> {
         RefCell<Vec<DeferredEvaluatedTarget<'a, F, ItemsValidatorsPendingKey, ItemsValidators<F>>>>,
     /// Deferred targets, in the order found.
     deferred_targets: RefCell<VecDeque<DeferredTarget<'a, F>>>,
+    /// The round compiling now.
     round: Cell<usize>,
+    /// How many rounds started after the first.
+    started_rounds: Cell<usize>,
     /// The node compiling now reaches a node not yet compiled or a deferred target.
     reaches_uncompiled: Cell<bool>,
     /// A compiled node was reached again, through the target or the location cache. Without
@@ -509,10 +518,13 @@ impl<F: Json> SharedContextState<'_, F> {
             uri_buffer: RefCell::new(uri::EncodedBuffer::new()),
             nested_ref_compilations: Cell::new(0),
             nested_evaluated_targets: Cell::new(0),
+            compiles_deferred_property_targets: Cell::new(false),
+            compiles_deferred_items_targets: Cell::new(false),
             deferred_property_targets: RefCell::new(Vec::new()),
             deferred_items_targets: RefCell::new(Vec::new()),
             deferred_targets: RefCell::new(VecDeque::new()),
             round: Cell::new(0),
+            started_rounds: Cell::new(0),
             reaches_uncompiled: Cell::new(false),
             revisits: Cell::new(false),
             recording: RefCell::new(Recording::with_capacity(capacity)),
@@ -1024,7 +1036,14 @@ impl<'a, F: Json> Context<'a, F> {
 
     /// Whether the node compiling now may own what `round` compiled.
     fn may_own(&self, round: usize, is_final: bool) -> bool {
-        is_final || round == self.shared.round.get()
+        is_final || round >= self.shared.round.get()
+    }
+
+    /// Start the next round, returning the one it interrupts.
+    fn start_round(&self) -> usize {
+        let started = &self.shared.started_rounds;
+        started.set(started.get() + 1);
+        self.shared.round.replace(started.get())
     }
 
     /// Record the edge to `cached` the caller is about to add.
@@ -1069,8 +1088,8 @@ impl<'a, F: Json> Context<'a, F> {
     /// Start compiling one of several schemas that share the nodes compiled so far. It compiles
     /// in a round of its own, as a deferred `$ref` target does.
     fn start_schema(&self) -> SchemaStart {
-        let round = self.shared.round.get() + 1;
-        self.shared.round.set(round);
+        self.start_round();
+        let round = self.shared.round.get();
         self.shared.reaches_uncompiled.set(false);
         *self.shared.cached_by_schema.borrow_mut() = Some(Vec::new());
         SchemaStart {
@@ -1189,7 +1208,7 @@ impl<'a, F: Json> Context<'a, F> {
     pub(crate) fn property_validators_for_subschema<E>(
         &self,
         schema: &Map<String, Value>,
-        compile: impl FnOnce() -> Result<PropertyValidators<F>, E>,
+        compile: impl FnOnce() -> Result<PendingPropertyValidators<F>, E>,
     ) -> Result<PendingPropertyValidators<F>, E> {
         self.evaluated_subschema(
             &self.shared.property_validators_by_target,
@@ -1204,7 +1223,7 @@ impl<'a, F: Json> Context<'a, F> {
     pub(crate) fn items_validators_for_subschema<E>(
         &self,
         schema: &Map<String, Value>,
-        compile: impl FnOnce() -> Result<ItemsValidators<F>, E>,
+        compile: impl FnOnce() -> Result<PendingItemsValidators<F>, E>,
     ) -> Result<PendingItemsValidators<F>, E> {
         self.evaluated_subschema(
             &self.shared.items_validators_by_target,
@@ -1222,7 +1241,7 @@ impl<'a, F: Json> Context<'a, F> {
         cache: &SharedCache<EvaluatedTargetKey, EvaluatedTarget<Arc<OnceLock<V>>>>,
         cached: fn(EvaluatedTargetKey) -> CachedKey,
         schema: &Map<String, Value>,
-        compile: impl FnOnce() -> Result<V, E>,
+        compile: impl FnOnce() -> Result<Arc<OnceLock<V>>, E>,
     ) -> Result<Arc<OnceLock<V>>, E> {
         let key = self.evaluated_target_key(schema);
         if let Some(target) = cache.borrow().get(&key).filter(|target| target.is_final) {
@@ -1231,7 +1250,7 @@ impl<'a, F: Json> Context<'a, F> {
         let outer = self.start_node();
         let compiled = compile();
         let is_final = self.finish_node(outer);
-        let validators = Arc::new(OnceLock::from(compiled?));
+        let validators = compiled?;
         if is_final {
             self.shared.record_cached(|| cached(key.clone()));
             cache.borrow_mut().insert(
@@ -1278,7 +1297,6 @@ impl<'a, F: Json> Context<'a, F> {
             });
         }
         let validators = Arc::new(OnceLock::new());
-        let round = self.shared.round.get();
         self.shared.record_cached(|| cached(key.clone()));
         if self.shared.nested_evaluated_targets.get() >= MAX_NESTED_EVALUATED_TARGETS {
             self.record_reaches_uncompiled();
@@ -1286,7 +1304,7 @@ impl<'a, F: Json> Context<'a, F> {
                 key.clone(),
                 EvaluatedTarget {
                     validators: Arc::clone(&validators),
-                    round,
+                    round: NOT_STARTED,
                     is_final: false,
                 },
             );
@@ -1308,7 +1326,7 @@ impl<'a, F: Json> Context<'a, F> {
             key,
             EvaluatedTarget {
                 validators: Arc::clone(&validators),
-                round,
+                round: self.shared.round.get(),
                 is_final,
             },
         );
@@ -1349,6 +1367,7 @@ impl<'a, F: Json> Context<'a, F> {
             &self.shared.property_validators_by_target,
             &self.shared.pending_property_validators_by_schema,
             &self.shared.deferred_property_targets,
+            &self.shared.compiles_deferred_property_targets,
             start,
         )
     }
@@ -1362,24 +1381,30 @@ impl<'a, F: Json> Context<'a, F> {
             &self.shared.items_validators_by_target,
             &self.shared.pending_items_validators_by_schema,
             &self.shared.deferred_items_targets,
+            &self.shared.compiles_deferred_items_targets,
             start,
         )
     }
 
     /// Drain `deferred` down to `start` targets in a loop at this frame, so long `$ref` chains do
-    /// not deepen the stack.
+    /// not deepen the stack. Targets found while a loop runs are left to it.
     fn compile_deferred_evaluated_targets<K, V>(
         &self,
         cache: &SharedCache<EvaluatedTargetKey, EvaluatedTarget<Arc<OnceLock<V>>>>,
         pending: &SharedCache<K, Arc<OnceLock<V>>>,
         deferred: &RefCell<Vec<DeferredEvaluatedTarget<'a, F, K, V>>>,
+        compiles_deferred: &Cell<bool>,
         start: usize,
     ) -> Result<(), ValidationError<'static>> {
-        loop {
+        if compiles_deferred.replace(true) {
+            return Ok(());
+        }
+        let mut result = Ok(());
+        while result.is_ok() {
             let target = {
                 let mut deferred = deferred.borrow_mut();
                 if deferred.len() <= start {
-                    return Ok(());
+                    break;
                 }
                 deferred
                     .pop()
@@ -1387,16 +1412,23 @@ impl<'a, F: Json> Context<'a, F> {
             };
             let context = self.attach(target.context);
             let compiling = pending.replace(target.in_progress);
+            let interrupted = self.start_round();
+            if let Some(entry) = cache.borrow_mut().get_mut(&target.key) {
+                entry.round = self.shared.round.get();
+            }
             let outer = self.start_node();
             let filled =
                 context.fill_evaluated_target(target.fill, target.schema, &target.validators);
             let is_final = self.finish_node(outer);
             *pending.borrow_mut() = compiling;
-            filled?;
+            self.shared.round.set(interrupted);
             if let Some(entry) = cache.borrow_mut().get_mut(&target.key) {
                 entry.is_final = is_final;
             }
+            result = filled;
         }
+        compiles_deferred.set(false);
+        result
     }
 
     fn parts(&self) -> ContextParts<'a, F> {
@@ -1900,8 +1932,7 @@ impl<'a, F: Json> Context<'a, F> {
             .deferred_placeholders
             .borrow_mut()
             .remove(&target.key);
-        let round = &self.shared.round;
-        round.set(round.get() + 1);
+        self.start_round();
         Some(target)
     }
 

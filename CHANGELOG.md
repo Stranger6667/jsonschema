@@ -77,6 +77,7 @@
 #### Recursive schemas and instances
 
 - Stack overflow during validation for schemas with `unevaluatedProperties` that refer back to themselves through `not` inside `if`.
+- Stack overflow when building a validator for schemas with long chains of definitions under `unevaluatedProperties` or `unevaluatedItems`.
 - Stack overflow in `Pyo3` and `Magnus` validators with `unevaluatedProperties` or `unevaluatedItems` on an instance that contains itself.
 - Wrong results and exponential validation time in `Pyo3` and `Magnus` validators for recursive schemas on an instance that contains itself.
 - Panic during validation for schemas with `unevaluatedProperties` and recursive references under `patternProperties`.
@@ -92,6 +93,7 @@
 - Memory use growing with the square of the depth when building a validator for nested `not`.
 - Slow build and high memory use for schemas where many definitions with `unevaluatedProperties` or `unevaluatedItems` refer to each other.
 - Memory use growing with the square of the number of `allOf`, `anyOf` or `oneOf` branches when building a validator for branches with the same `$ref`.
+- Memory leak for some schemas with `$ref` cycles at the end of long chains of definitions under `unevaluatedProperties` or `unevaluatedItems`.
 - Exponential validation time for nested arrays and objects when the schema of each level has `unevaluatedProperties` or `unevaluatedItems`.
 - Exponential validation time for nested arrays that `unevaluatedItems` rejects when its subschema has `unevaluatedItems` too.
 - Errors of nested `anyOf` and `oneOf` keeping a copy of the instance for every level.
