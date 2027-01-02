@@ -3,6 +3,11 @@ use std::cmp::Ordering;
 
 use crate::canonical::{ir::Schema, recent_results::RecentResults};
 
+/// How much the intersections remembered since the last turnover may hold, in the entries of their
+/// schemas. An `allOf` over many branches takes one intersection per branch, each holding all
+/// properties so far, so the number of results alone does not tell how much memory they need.
+const CAPACITY: usize = 1 << 21;
+
 /// What remembering a pair costs beside the three schemas.
 const PAIR_OVERHEAD: usize = 4;
 
@@ -35,7 +40,7 @@ impl SchemaPair {
 
 /// The intersections taken lately.
 #[derive(Default)]
-pub(super) struct Intersections(RecentResults<SchemaPair, Intersection>);
+pub(super) struct Intersections(RecentResults<SchemaPair, Intersection, CAPACITY>);
 
 impl Intersections {
     pub(super) fn recall(&mut self, left: &Schema, right: &Schema) -> Option<Intersection> {
