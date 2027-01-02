@@ -35,6 +35,7 @@
 #### Canonicalization
 
 - `CanonicalSchema::covers` up to 190x faster for schemas with a long `enum`.
+- `CanonicalSchema::covers` up to 2x faster for strings with several `pattern`s in a `oneOf` of objects, such as password rules.
 - `canonicalize` up to 8x faster for `anyOf` with many separate ranges of numbers, string lengths or array lengths.
 - `CanonicalSchema::intersect` and `CanonicalSchema::subtract` up to 800x faster for an object with many properties and a `not` over many required keys.
 - `CanonicalSchema::union` up to 140x faster for an object with many properties and a `not` over many required keys.
