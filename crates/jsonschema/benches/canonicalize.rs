@@ -197,6 +197,15 @@ mod bench {
         let separate_string_lengths = separate_ranges("string", "minLength", "maxLength");
         let separate_array_lengths = separate_ranges("array", "minItems", "maxItems");
 
+        // No branch covers another, which takes comparing the patterns of every two branches.
+        let strings_with_several_patterns = json!({"anyOf": (0..32_usize)
+            .map(|i| json!({
+                "type": "string",
+                "minLength": 1 + i % 4,
+                "allOf": [{"pattern": format!("^b{i}-")}, {"pattern": "d"}, {"pattern": "e"}]
+            }))
+            .collect::<Vec<_>>()});
+
         let object_with_properties = json!({
             "type": "object",
             "properties": {
@@ -436,6 +445,10 @@ mod bench {
             ("separate_number_ranges", &separate_number_ranges),
             ("separate_string_lengths", &separate_string_lengths),
             ("separate_array_lengths", &separate_array_lengths),
+            (
+                "strings_with_several_patterns",
+                &strings_with_several_patterns,
+            ),
             ("object_with_properties", &object_with_properties),
             ("chained_refs", &chained_refs),
             ("open_api", &open_api),
