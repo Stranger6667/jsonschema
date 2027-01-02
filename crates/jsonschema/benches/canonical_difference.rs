@@ -365,6 +365,28 @@ mod bench {
         }
     }
 
+    fn all_patterns(patterns: &[&str]) -> Value {
+        patterns
+            .iter()
+            .map(|pattern| json!({"pattern": pattern}))
+            .collect()
+    }
+
+    /// One of three credentials, each a string of at least `length` characters that has to match
+    /// several patterns.
+    fn credentials_document(length: usize) -> Value {
+        let secret = json!({
+            "type": "string",
+            "minLength": length,
+            "allOf": all_patterns(&["[a-z]", "[A-Z]", "[0-9]", "[!@#$%]", "^[^ ]"])
+        });
+        json!({"oneOf": [
+            {"type": "object", "properties": {"password": secret}, "required": ["user", "password"]},
+            {"type": "object", "properties": {"token": secret}, "required": ["token"]},
+            {"type": "object", "properties": {"key": secret}, "required": ["key"]}
+        ]})
+    }
+
     /// Each row of `group` as its bench slug and the suite case of its description.
     fn cases(group: &Group) -> Vec<(&'static str, Value)> {
         let cases: Vec<Value> = serde_json::from_str(group.file).expect("valid suite file");
@@ -478,6 +500,26 @@ mod bench {
         ))
         .expect("valid schema");
         c.bench_function("covers/definitions/maps_and_lists", |b| {
+            b.iter(|| old.covers(&new).expect("compares"));
+        });
+
+        let old = canonical(&credentials_document(8));
+        let new = canonical(&credentials_document(12));
+        c.bench_function("covers/patterns/one_of_credentials", |b| {
+            b.iter(|| old.covers(&new).expect("compares"));
+        });
+
+        let old = canonical(&json!({"oneOf": [
+            {
+                "type": "string",
+                "maxLength": 10,
+                "allOf": all_patterns(&["b", "d", "e", "f", "g", "h", "i", "j"])
+            },
+            {"type": "string", "maxLength": 14},
+            {"type": "string", "pattern": "d"}
+        ]}));
+        let new = canonical(&json!({"type": "string", "maxLength": 3}));
+        c.bench_function("covers/patterns/one_of_strings", |b| {
             b.iter(|| old.covers(&new).expect("compares"));
         });
     }
