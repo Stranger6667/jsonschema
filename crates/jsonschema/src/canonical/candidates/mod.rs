@@ -2,6 +2,7 @@
 use std::{
     cell::{Cell, RefCell},
     ops::ControlFlow,
+    slice,
 };
 
 use ahash::AHashMap;
@@ -9,16 +10,25 @@ use serde_json::Value;
 
 use crate::{
     canonical::{
+        algebra,
         context::CanonicalizationContext,
-        ir::{BoundCardinality, Schema, SchemaKind},
+        ir::{BoundCardinality, Schema, SchemaKind, UncheckableKeyword, Verdict},
     },
-    JsonType,
+    JsonType, JsonTypeSet,
 };
 
 mod array;
+mod negation;
 mod number;
 mod object;
 mod string;
+
+/// Nodes the searches for values that satisfy a negation may visit in one walk, beside [`NODES`]: the
+/// instances offered after them would otherwise not be reached.
+const NEGATION_NODES: u32 = 1_024;
+
+/// Instances of a schema with a negation that are checked for one it accepts as a whole.
+const FIRST_ATTEMPTS: usize = 32;
 
 /// How far a candidate walks into a node before giving up.
 pub(crate) const DEPTH: u32 = 6;
@@ -80,12 +90,26 @@ pub(crate) fn search<'a>(
 
 /// The instances one search built for the questions it asks again: a schema that holds itself under
 /// several keys is asked for one at every key of every level.
-#[derive(Default)]
 struct FoundInstances {
     /// The first instance built for a schema, by the depth left.
     first: RefCell<AHashMap<(Schema, u32), Option<Value>>>,
+    /// An instance a negation takes together with the schemas beside it.
+    satisfying: RefCell<AHashMap<(Schema, u32), Option<Value>>>,
     /// An instance of a key's schema that a rule turns down, by the depth left.
     failing: RefCell<AHashMap<FailingValue, Option<Value>>>,
+    /// Nodes left to the searches for values that satisfy a negation.
+    negation_nodes: Cell<u32>,
+}
+
+impl Default for FoundInstances {
+    fn default() -> Self {
+        Self {
+            first: RefCell::default(),
+            satisfying: RefCell::default(),
+            failing: RefCell::default(),
+            negation_nodes: Cell::new(NEGATION_NODES),
+        }
+    }
 }
 
 /// A question for a value that `key_schema` takes and `rule` turns down.
@@ -137,7 +161,7 @@ fn search_on_one_value<'a>(
             Some(named) => walk.same_value(named, visit),
             None => ControlFlow::Continue(()),
         },
-        SchemaKind::True => visit(Value::Null),
+        SchemaKind::True => shortest_instances().try_for_each(visit),
         SchemaKind::Const(value) => visit(value.as_value().clone()),
         SchemaKind::Enum(values) => values
             .as_slice()
@@ -152,14 +176,25 @@ fn search_on_one_value<'a>(
         SchemaKind::Number(leaf) => number::number(leaf.get(), visit),
         SchemaKind::Array(leaf) => array::array(leaf.get(), &walk, visit),
         SchemaKind::Object(leaf) => object::object(leaf.get(), &walk, visit),
+        SchemaKind::Not(_) => negation::negation(node, slice::from_ref(node), &walk, visit),
         // A branch's values are worth trying against the whole: `accepts_value` decides.
-        SchemaKind::AllOf(branches) => branches
-            .as_slice()
-            .iter()
-            .try_for_each(|branch| walk.same_value(branch, visit)),
+        SchemaKind::AllOf(branches) => {
+            let branches = branches.as_slice();
+            let first_negation = branches.iter().position(is_negation);
+            branches.iter().enumerate().try_for_each(|(index, branch)| {
+                if !is_negation(branch) {
+                    walk.same_value(branch, visit)
+                } else if Some(index) == first_negation {
+                    negation::negation(node, branches, &walk, visit)
+                } else {
+                    // The search for the first one covers them all.
+                    ControlFlow::Continue(())
+                }
+            })
+        }
         SchemaKind::AnyOf(branches) => walk.each_alternative(branches.as_slice(), visit),
         SchemaKind::OneOf(branches) => walk.each_alternative(branches, visit),
-        SchemaKind::False | SchemaKind::Not(_) | SchemaKind::Raw(_) => ControlFlow::Continue(()),
+        SchemaKind::False | SchemaKind::Raw(_) => ControlFlow::Continue(()),
     }
 }
 
@@ -192,6 +227,14 @@ impl<'a> Walk<'a, '_> {
             self.ctx,
             visit,
         )
+    }
+
+    /// [`Walk::same_value`] for a schema built during the walk.
+    fn same_value_owned(&self, schema: &Schema, visit: &mut Visit<'_>) -> ControlFlow<()> {
+        let Some(in_place) = self.in_place.checked_sub(1) else {
+            return ControlFlow::Continue(());
+        };
+        self.search_owned(schema, self.depth, in_place, visit)
     }
 
     /// Offer the instances worth trying against each of `alternatives`, which apply to the value
@@ -242,12 +285,22 @@ impl<'a> Walk<'a, '_> {
     /// Offer the instances worth trying against `schema`, a schema built during the walk, one level
     /// down, to `visit`.
     pub(super) fn each_owned(&self, schema: &Schema, visit: &mut Visit<'_>) -> ControlFlow<()> {
+        self.search_owned(schema, self.depth - 1, IN_PLACE_STEPS, visit)
+    }
+
+    fn search_owned(
+        &self,
+        schema: &Schema,
+        depth: u32,
+        in_place: u32,
+        visit: &mut Visit<'_>,
+    ) -> ControlFlow<()> {
         let target = |uri: &str| -> Option<&Schema> { (self.target)(uri) };
         search_on_one_value(
             schema,
             &target,
-            self.depth - 1,
-            IN_PLACE_STEPS,
+            depth,
+            in_place,
             self.keys,
             self.budget,
             self.found,
@@ -264,11 +317,60 @@ impl<'a> Walk<'a, '_> {
             return found.clone();
         }
         let mut found = None;
-        let _ = self.each(schema, &mut keep_first(&mut found));
+        if let SchemaKind::AllOf(branches) = schema.kind() {
+            // The first instance is one of a single branch, which a negation beside it may reject.
+            if branches.as_slice().iter().any(is_negation) {
+                let accepted = |value: &Value| {
+                    holds(self.ctx, || {
+                        algebra::accepts_value(
+                            schema,
+                            value,
+                            UncheckableKeyword::Undecided,
+                            self.ctx,
+                        ) == Verdict::Accepts
+                    })
+                };
+                let _ = self.each(
+                    schema,
+                    &mut keep_accepted(&mut found, FIRST_ATTEMPTS, accepted),
+                );
+            }
+        }
+        if found.is_none() {
+            let _ = self.each(schema, &mut keep_first(&mut found));
+        }
         if self.is_settled(found.as_ref()) {
             self.found.first.borrow_mut().insert(asked, found.clone());
         }
         found
+    }
+
+    /// This walk, spending from the nodes of the searches for values that satisfy a negation.
+    fn satisfying_negations(&self) -> Walk<'a, '_> {
+        Walk {
+            budget: &self.found.negation_nodes,
+            ..*self
+        }
+    }
+
+    /// The value `build` finds for `schema`, built once per search.
+    fn satisfying_value(
+        &self,
+        schema: &Schema,
+        build: impl FnOnce() -> Option<Value>,
+    ) -> Option<Value> {
+        let asked = (schema.clone(), self.depth);
+        if let Some(found) = self.found.satisfying.borrow().get(&asked) {
+            return found.clone();
+        }
+        let value = build();
+        if self.is_settled(value.as_ref()) {
+            self.found
+                .satisfying
+                .borrow_mut()
+                .insert(asked, value.clone());
+        }
+        value
     }
 
     /// The value `build` finds for `key_schema` taking it and `rule` turning it down, built once
@@ -347,6 +449,15 @@ pub(super) fn keep_accepted<'f>(
         }
         ControlFlow::Continue(())
     }
+}
+
+fn is_negation(schema: &Schema) -> bool {
+    matches!(schema.kind(), SchemaKind::Not(_))
+}
+
+/// The shortest instance of every type.
+fn shortest_instances() -> impl Iterator<Item = Value> {
+    JsonTypeSet::all().iter().map(shortest_instance)
 }
 
 /// The shortest instance of a type.

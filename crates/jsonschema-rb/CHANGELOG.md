@@ -125,6 +125,7 @@
 - Stack overflow in `CanonicalSchema#intersect`, `#union`, `#subtract` and `#negate` for some recursive schemas.
 - Stack overflow in `JSONSchema.canonicalize` for `unevaluatedProperties` or `unevaluatedItems` beside a long chain of `$ref`s.
 - `JSONSchema.canonicalize` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
+- `CanonicalSchema#satisfiability` answering `:example_not_found` and `CanonicalSchema#covers` answering `:unknown` for some schemas with `not`, including the difference of two recursive schemas.
 - Two branches per property instead of one in `JSONSchema.canonicalize` output for a `not` over an object with 60 or more required `$ref` properties.
 - `JSONSchema.canonicalize` writing out a `$ref` beside a `not` that excludes none of its values.
 - Definite `CanonicalSchema#covers` and `subtract` results that depend on a `format` without a checker.

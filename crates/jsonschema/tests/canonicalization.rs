@@ -12399,6 +12399,113 @@ fn an_operand_mismatch_says_what_disagreed(mismatch: OperandMismatch, expected: 
     Satisfiability::Yes;
     "a recursive object needing a key outside a pattern"
 )]
+#[test_case(&json!({"not": {"const": [1]}}), Satisfiability::Yes; "anything but one array")]
+#[test_case(
+    &json!({"not": {"enum": [null, false, 0, "", [], [1], {}]}}),
+    Satisfiability::Yes;
+    "anything but the shortest value of every type"
+)]
+#[test_case(
+    &json!({"not": {"anyOf": [
+        {"type": ["null", "boolean", "number", "string", "array"]},
+        {"type": "object", "properties": {"s": false}},
+        {"type": "object", "required": ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r"]}
+    ]}}),
+    Satisfiability::Yes;
+    "an object with one key but not all of many others"
+)]
+#[test_case(
+    &json!({
+        "allOf": [{"$ref": "#/$defs/tree"}, {"not": {"$ref": "#/$defs/named"}}],
+        "$defs": {
+            "tree": {"type": "object", "properties": {
+                "children": {"type": "array", "items": {"$ref": "#/$defs/tree"}}
+            }},
+            "named": {"type": "object", "properties": {
+                "children": {"type": "array", "items": {"$ref": "#/$defs/named"}},
+                "name": {"type": "string"}
+            }}
+        }
+    }),
+    Satisfiability::Yes;
+    "a recursive object that another recursive definition rejects"
+)]
+#[test_case(
+    &json!({"not": {"oneOf": [{"enum": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]}, {}]}}),
+    Satisfiability::Yes;
+    "a listed number written as a negation"
+)]
+#[test_case(
+    &json!({"type": "integer", "not": {"enum": [0, [1]]}}),
+    Satisfiability::Yes;
+    "an integer other than a listed one"
+)]
+#[test_case(
+    &json!({"type": "string", "not": {"enum": ["", "a", [1]]}}),
+    Satisfiability::Yes;
+    "a string other than the listed ones"
+)]
+#[test_case(
+    &json!({"type": "array", "items": {"const": 1}, "not": {"enum": [[], [1]]}}),
+    Satisfiability::Yes;
+    "an array longer than the listed ones"
+)]
+#[test_case(
+    &json!({"type": "object", "additionalProperties": {"const": 1}, "not": {"enum": [{}, {"a": 1}]}}),
+    Satisfiability::Yes;
+    "an object larger than the listed ones"
+)]
+#[test_case(
+    &json!({"type": "array", "minItems": 1, "items": {"type": "object"}, "not": {"contains": {"enum": [{}, {"a": 1}]}}}),
+    Satisfiability::Yes;
+    "an array without the listed objects"
+)]
+#[test_case(
+    &json!({"type": "array", "minItems": 1, "maxItems": 1, "not": {"const": [null]}}),
+    Satisfiability::Yes;
+    "an array of one item other than null"
+)]
+#[test_case(
+    &json!({"type": "object", "required": ["a"], "maxProperties": 1, "not": {"const": {"a": null}}}),
+    Satisfiability::Yes;
+    "an object with one property other than null"
+)]
+#[test_case(
+    &json!({
+        "type": "object",
+        "additionalProperties": {"type": "object", "required": ["a"], "maxProperties": 1},
+        "not": {"additionalProperties": {"const": {"a": null}}}
+    }),
+    Satisfiability::Yes;
+    "an object holding an object with one property other than null"
+)]
+#[test_case(
+    &json!({
+        "type": "array",
+        "items": {"type": "array", "minItems": 1, "maxItems": 1},
+        "not": {"items": {"const": [null]}}
+    }),
+    Satisfiability::Yes;
+    "an array holding an array of one item other than null"
+)]
+#[test_case(
+    &json!({
+        "type": "object",
+        "patternProperties": {"^x": {"$ref": "#/$defs/tree"}},
+        "not": {"patternProperties": {"^x": {"$ref": "#/$defs/named"}}},
+        "$defs": {
+            "tree": {"type": "object", "properties": {
+                "children": {"type": "array", "items": {"$ref": "#/$defs/tree"}}
+            }},
+            "named": {"type": "object", "properties": {
+                "children": {"type": "array", "items": {"$ref": "#/$defs/named"}},
+                "name": {"type": "string"}
+            }}
+        }
+    }),
+    Satisfiability::Yes;
+    "an object holding a recursive object that another recursive definition rejects"
+)]
 fn satisfiability_results(schema: &Value, expected: Satisfiability) {
     assert_eq!(
         canonicalize(schema)
@@ -13372,7 +13479,7 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     &json!({"$ref": "#/$defs/loose", "$defs": {
         "loose": {"type": "object", "properties": {"next": {"$ref": "#/$defs/loose"}, "size": {"type": "number"}}}
     }}),
-    Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound);
+    Containment::No;
     "a recursive target that covers its counterpart only while a narrower target it reaches is assumed to"
 )]
 #[test_case(
@@ -13389,7 +13496,7 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     &json!({"$ref": "#/$defs/loose", "$defs": {
         "loose": {"type": "object", "properties": {"next": {"$ref": "#/$defs/loose"}, "size": {"type": "number"}}}
     }}),
-    Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound);
+    Containment::No;
     "a recursive target that covers its counterpart only while a narrower target two pointers up is assumed to"
 )]
 #[test_case(
@@ -13684,6 +13791,46 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     "an object without keys beside values of other types"
 )]
 #[test_case(
+    &address_or_contact_keys(),
+    &json!({}),
+    Containment::No;
+    "an object without keys beside every value"
+)]
+#[test_case(
+    &json!({"required": ["bio", "phone", "score", "unit"]}),
+    &json!({"oneOf": [
+        {"minProperties": 1},
+        {"properties": {"age": {"type": "integer"}}, "additionalProperties": false},
+        {"required": ["age", "city", "code", "name", "street", "title", "url"]},
+        {"properties": {
+            "age": false,
+            "bio": false,
+            "city": {"type": "string"},
+            "code": {"type": "string"},
+            "email": {"type": "string"},
+            "fax": {"type": "string"},
+            "label": false,
+            "mail": false,
+            "name": {"type": "string"},
+            "note": {"type": "string"},
+            "phone": false,
+            "score": {"type": "string"},
+            "street": {"type": "string"},
+            "title": false,
+            "unit": {"type": "string"},
+            "url": {"type": "string"}
+        }}
+    ]}),
+    Containment::No;
+    "objects with four keys beside a negation that takes many intersections"
+)]
+#[test_case(
+    &negations_of_many_objects(),
+    &json!({"not": {"required": ["phone"]}}),
+    Containment::No;
+    "a missing phone beside negations that take many nodes"
+)]
+#[test_case(
     &json!({"items": address_or_contact_keys()}),
     &json!({"items": {"type": "object"}}),
     Containment::No;
@@ -13699,6 +13846,45 @@ fn covers_decides(outer: &Value, inner: &Value, expected: Containment) {
     let outer = canonicalize(outer).expect("canonicalizes");
     let inner = canonicalize(inner).expect("canonicalizes");
     assert_eq!(outer.covers(&inner).expect("compares"), expected);
+}
+
+/// Alternatives that negate unions of objects, each forbidding one key.
+fn negations_of_many_objects() -> Value {
+    let without = |keys: &[&str]| -> Vec<Value> {
+        keys.iter()
+            .map(|key| json!({"type": "object", "properties": {*key: false}}))
+            .collect()
+    };
+    let mut objects = without(&[
+        "age", "bio", "city", "code", "email", "fax", "label", "mail", "name", "note", "phone",
+        "score", "street", "title", "zip",
+    ]);
+    objects.push(json!({
+        "type": "object",
+        "properties": {"age": {"type": "string"}, "bio": {"multipleOf": 2}}
+    }));
+    let others = without(&[
+        "age", "bio", "label", "note", "phone", "score", "street", "url",
+    ]);
+    json!({"anyOf": [
+        {"properties": {"unit": {"type": "string"}}},
+        {"oneOf": [
+            {"oneOf": [
+                {},
+                {"required": ["phone", "score", "url"]},
+                {"required": ["age", "bio", "city", "code", "email", "unit"]}
+            ]},
+            {"not": {"anyOf": objects}}
+        ]},
+        {"not": {"oneOf": [
+            {"oneOf": [
+                {"required": ["age", "bio"]},
+                {"pattern": "0"},
+                {"type": "object", "required": ["phone"], "properties": {"note": false, "score": false}}
+            ]},
+            {"anyOf": others}
+        ]}}
+    ]})
 }
 
 /// Objects with all address keys or all contact keys, but not both, and values of other types.
@@ -14795,10 +14981,7 @@ fn covers_tells_apart_recursive_targets_that_differ_below(narrow_uri: &str, wide
             .expect("canonicalizes")
     };
     let (narrow, wide) = (canonical(narrow_uri), canonical(wide_uri));
-    assert_eq!(
-        narrow.covers(&wide).expect("compares"),
-        Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound)
-    );
+    assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
 }
 
 // Two names for one target accept what either accepts alone, so their union is that target.
