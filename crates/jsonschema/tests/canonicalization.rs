@@ -13652,6 +13652,12 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     "a constant a recursive target rejects"
 )]
 #[test_case(
+    &short_note_or_contact(),
+    &contact_with_note_or_code(),
+    Containment::No;
+    "a contact without a city beside many strings"
+)]
+#[test_case(
     &address_or_contact_keys(),
     &json!({"type": "object"}),
     Containment::No;
@@ -13675,6 +13681,37 @@ fn address_or_contact_keys() -> Value {
         {"required": ["city", "country", "street", "zip"]},
         {"not": {"type": "object", "required": ["email", "name", "phone"]}}
     ]}})
+}
+
+/// An object of at most three keys whose note is text, or a whole contact.
+fn short_note_or_contact() -> Value {
+    json!({"anyOf": [
+        {"properties": {"note": {"type": "string"}}, "maxProperties": 3},
+        {"required": ["age", "city", "country", "email", "name", "phone", "street", "title", "zip"]}
+    ]})
+}
+
+/// Among others, a contact with a note in place of its city, and strings holding every letter of a
+/// code.
+fn contact_with_note_or_code() -> Value {
+    json!({"oneOf": [
+        {"required": ["id"]},
+        {"oneOf": [
+            {"type": "string", "maxLength": 0},
+            {},
+            {"required": ["age", "country", "email", "name", "note", "phone", "street", "title", "zip"]}
+        ]},
+        {"allOf": [
+            {"pattern": "a"},
+            {"pattern": "b"},
+            {"pattern": "c"},
+            {"pattern": "d"},
+            {"pattern": "e"},
+            {"pattern": "f"},
+            {"pattern": "g"},
+            {"pattern": "h"}
+        ]}
+    ]})
 }
 
 fn recursive_tree_beside_a_choice(size: &str, choice: &Value) -> Value {

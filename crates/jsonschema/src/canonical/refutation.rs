@@ -535,30 +535,23 @@ fn values_at(
     operands: &Operands<'_>,
     ctx: &CanonicalizationContext,
 ) -> Vec<Value> {
-    let mut values = Vec::new();
-    let mut offer = |offered: Vec<Value>| {
-        for value in offered {
-            if !values.contains(&value) {
-                values.push(value);
-            }
-        }
-    };
     let sides = Sides {
         accepting: place.covered,
         rejecting: place.covering,
     };
-    offer(objects_with_undescribed_keys(sides, operands, ctx));
-    offer(values_of_difference(sides, operands, ctx));
-    offer(arrays_past_a_contains_maximum(sides, operands, ctx));
+    let mut values = objects_with_undescribed_keys(sides, operands, ctx);
+    add_values_of_difference(&mut values, sides, operands, ctx);
+    add_arrays_past_a_contains_maximum(&mut values, sides, operands, ctx);
     for side in [place.covering, place.covered] {
-        offer(candidates_of(
+        add_candidates(
+            &mut values,
             side,
             candidates::Keys::WithOptional,
             operands.definitions,
             ctx,
-        ));
+        );
     }
-    offer(values_one_branch_takes(place, operands, ctx));
+    add_values_one_branch_takes(&mut values, place, operands, ctx);
     values
 }
 
@@ -578,28 +571,24 @@ fn values_only_covering_takes_at(
         rejecting: place.covered,
     };
     let mut values = objects_with_undescribed_keys(sides, operands, ctx);
-    for value in values_of_difference(sides, operands, ctx) {
-        if !values.contains(&value) {
-            values.push(value);
-        }
-    }
+    add_values_of_difference(&mut values, sides, operands, ctx);
     values
 }
 
-/// Values only one branch of the covered `oneOf` takes, for each branch it holds once and the
+/// Add values only one branch of the covered `oneOf` takes, for each branch it holds once and the
 /// covering `oneOf` holds more than once. The covered `oneOf` accepts such a value, and the
 /// covering one rejects it for matching twice.
-fn values_one_branch_takes(
+fn add_values_one_branch_takes(
+    values: &mut Vec<Value>,
     place: &DifferingPlace<'_>,
     operands: &Operands<'_>,
     ctx: &CanonicalizationContext,
-) -> Vec<Value> {
+) {
     let (SchemaKind::OneOf(covering), SchemaKind::OneOf(covered)) =
         (place.covering.kind(), place.covered.kind())
     else {
-        return Vec::new();
+        return;
     };
-    let mut values = Vec::new();
     for (index, branch) in covered.iter().enumerate() {
         if times_held(covered, branch) != 1 || times_held(covering, branch) < 2 {
             continue;
@@ -610,13 +599,8 @@ fn values_one_branch_takes(
             .filter(|(other, _)| *other != index)
             .map(|(_, other)| other)
             .collect();
-        for value in values_left_over(branch, &others, operands, ctx) {
-            if !values.contains(&value) {
-                values.push(value);
-            }
-        }
+        add_values_left_over(values, branch, &others, operands, ctx);
     }
-    values
 }
 
 /// How many of `branches` equal `branch`.
@@ -627,23 +611,27 @@ fn times_held(branches: &[Schema], branch: &Schema) -> usize {
         .count()
 }
 
-/// Values of the difference of the two sides, where it is worked out exactly within its allowance.
-fn values_of_difference(
+/// Add values of the difference of the two sides, where it is worked out exactly within its
+/// allowance.
+fn add_values_of_difference(
+    values: &mut Vec<Value>,
     sides: Sides<'_>,
     operands: &Operands<'_>,
     ctx: &CanonicalizationContext,
-) -> Vec<Value> {
-    values_left_over(sides.accepting, &[sides.rejecting], operands, ctx)
+) {
+    add_values_left_over(values, sides.accepting, &[sides.rejecting], operands, ctx);
 }
 
-/// Values of `taken` that none of `removed` accepts, where each difference is worked out exactly
-/// within its allowance. Taken away one at a time, so each difference negates a single schema.
-fn values_left_over(
+/// Add values of `taken` that none of `removed` accepts, where each difference is worked out
+/// exactly within its allowance. Taken away one at a time, so each difference negates a single
+/// schema.
+fn add_values_left_over(
+    values: &mut Vec<Value>,
     taken: &Schema,
     removed: &[&Schema],
     operands: &Operands<'_>,
     ctx: &CanonicalizationContext,
-) -> Vec<Value> {
+) {
     let left_over = removed
         .iter()
         .try_fold(taken.clone(), |left_over, removed| {
@@ -660,14 +648,14 @@ fn values_left_over(
             });
             difference.filter(|_| !inexact && !outgrew)
         });
-    match left_over {
-        Some(left_over) => candidates_of(
+    if let Some(left_over) = left_over {
+        add_candidates(
+            values,
             &left_over,
             candidates::Keys::WithOptional,
             operands.definitions,
             ctx,
-        ),
-        None => Vec::new(),
+        );
     }
 }
 
@@ -714,21 +702,22 @@ fn objects_with_undescribed_keys(
     objects
 }
 
-/// The accepting side's array with elements added past a `maxContains` of the rejecting side: each
-/// matches that `contains` and no `contains` of the accepting side bounded by a `maxContains`, so
-/// the accepting side still counts what it counted before.
+/// Add the accepting side's array with elements added past a `maxContains` of the rejecting side:
+/// each matches that `contains` and no `contains` of the accepting side bounded by a `maxContains`,
+/// so the accepting side still counts what it counted before.
 // e.g.  accepting {"type": "array", "contains": {"const": 1}, "minContains": 0, "maxContains": 1}
 //       rejecting {"type": "array", "contains": {"type": "integer"}, "minContains": 0, "maxContains": 1}
 //       =>  [1, 0, 0]
-fn arrays_past_a_contains_maximum(
+fn add_arrays_past_a_contains_maximum(
+    values: &mut Vec<Value>,
     sides: Sides<'_>,
     operands: &Operands<'_>,
     ctx: &CanonicalizationContext,
-) -> Vec<Value> {
+) {
     let (SchemaKind::Array(rejecting), SchemaKind::Array(accepting)) =
         (sides.rejecting.kind(), sides.accepting.kind())
     else {
-        return Vec::new();
+        return;
     };
     let counted: Vec<&Schema> = accepting
         .get()
@@ -737,7 +726,7 @@ fn arrays_past_a_contains_maximum(
         .filter(|entry| entry.maximum.is_some())
         .map(|entry| &entry.schema)
         .collect();
-    let mut arrays = Vec::new();
+    let wanted = values.len() + VALUES_PER_SOURCE;
     for entry in &rejecting.get().contains {
         let Some(count) = entry
             .maximum
@@ -758,16 +747,20 @@ fn arrays_past_a_contains_maximum(
         .find(Value::is_array) else {
             continue;
         };
-        for added in values_left_over(&entry.schema, &counted, operands, ctx) {
-            if arrays.len() == VALUES_PER_SOURCE {
-                return arrays;
+        let mut past_maximum = Vec::new();
+        add_values_left_over(&mut past_maximum, &entry.schema, &counted, operands, ctx);
+        for added in past_maximum {
+            if values.len() == wanted {
+                return;
             }
             let mut array = elements.clone();
             array.extend(iter::repeat_n(added, count));
-            arrays.push(Value::Array(array));
+            let array = Value::Array(array);
+            if !values.contains(&array) {
+                values.push(array);
+            }
         }
     }
-    arrays
 }
 
 /// The first values a candidate search offers for `node`.
@@ -778,6 +771,20 @@ fn candidates_of(
     ctx: &CanonicalizationContext,
 ) -> Vec<Value> {
     let mut found = Vec::new();
+    add_candidates(&mut found, node, keys, definitions, ctx);
+    found
+}
+
+/// Add the first values a candidate search offers for `node` that `values` does not hold. Values it
+/// holds already do not count, or the short ones every schema offers would leave no room for more.
+fn add_candidates(
+    values: &mut Vec<Value>,
+    node: &Schema,
+    keys: candidates::Keys,
+    definitions: &DefinitionMap,
+    ctx: &CanonicalizationContext,
+) {
+    let wanted = values.len() + VALUES_PER_SOURCE;
     // Collected before any is checked: a check may search for candidates of its own, and a search
     // started inside another offers nothing.
     let _ = candidates::search(
@@ -788,17 +795,16 @@ fn candidates_of(
         &Cell::new(CANDIDATE_NODES),
         ctx,
         &mut |candidate| {
-            if !found.contains(&candidate) {
-                found.push(candidate);
+            if !values.contains(&candidate) {
+                values.push(candidate);
             }
-            if found.len() == VALUES_PER_SOURCE {
+            if values.len() == wanted {
                 ControlFlow::Break(())
             } else {
                 ControlFlow::Continue(())
             }
         },
     );
-    found
 }
 
 /// The object holding the keys `node` requires, or an empty one where the search builds none.
