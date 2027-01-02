@@ -13629,6 +13629,31 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     "a Draft 4 constant one branch of a oneOf accepts"
 )]
 #[test_case(
+    &json!({"oneOf": [
+        {"required": ["phone"]},
+        {"anyOf": [
+            {"not": {"properties": {
+                "age": false,
+                "city": {"type": "string"},
+                "code": {"type": "string"},
+                "email": false,
+                "street": false
+            }}},
+            {"properties": {"fax": false}},
+            {"properties": {"name": false}},
+            {"properties": {"zip": false}}
+        ]}
+    ]}),
+    &json!({"anyOf": [
+        {"type": "object", "properties": {"age": false}},
+        {"type": "object", "properties": {"city": false}},
+        {"type": "object", "properties": {"code": false}},
+        {"type": "object", "properties": {"mail": false}}
+    ]}),
+    Containment::No;
+    "a phone beside objects without one of several keys"
+)]
+#[test_case(
     &draft4(&json!({"items": one_of_overlapping_objects()})),
     &draft4(&json!({"enum": [[1]]})),
     Containment::Yes;

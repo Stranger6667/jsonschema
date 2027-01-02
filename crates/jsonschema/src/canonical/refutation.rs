@@ -29,7 +29,7 @@ const PLACES: usize = 16;
 
 /// Values one source offers for a place. The shortest values come first, and a place is told
 /// apart by one of them or by none.
-const VALUES_PER_SOURCE: usize = 16;
+const VALUES_PER_SOURCE: usize = 32;
 
 /// Values of one place checked against both whole schemas. Only values that can refute get that far,
 /// and where the first of them refute nothing the rest rarely do: what stands in the way is the

@@ -198,6 +198,7 @@
 - For a `oneOf` of objects and strings with many `pattern`s.
 - For `patternProperties` whose patterns match different keys.
 - For a `$ref` combined with other keywords in a recursive schema.
+- For a `oneOf` of objects that forbid some properties.
 
 ## [0.68.0] - 2026-12-27
 
