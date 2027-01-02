@@ -6543,6 +6543,7 @@ fn uncheckable_format_keeps_the_value_beside_the_leaf(leaf: &Value, instance: &V
 
 #[test_case(&json!({"type": "string", "format": "only-ok"}), &json!("nope"); "string")]
 #[test_case(&json!({"type": "array", "contains": {"type": "string", "format": "only-ok"}}), &json!(["nope"]); "array element")]
+#[test_case(&json!({"type": "array", "contains": {"anyOf": [{"type": "string", "format": "only-ok"}, {"type": "object", "required": ["k"]}]}, "minContains": 3}), &json!(["nope", "nope", "nope"]); "equal array elements")]
 fn uncheckable_format_keeps_a_branch_two_siblings_would_take_together(
     entry: &Value,
     value: &Value,
@@ -10885,12 +10886,6 @@ fn report_beside_a_wide_definition(message_properties: &Value) -> Value {
     "two choices with more pairs of alternatives than a comparison may intersect"
 )]
 #[test_case(
-    &nested_negations(&json!({"$ref": "#/$defs/Whole"}), &json!({"$ref": "#/$defs/Fifth"}), &json!({"required": ["a"]})),
-    &nested_negations(&json!({"$ref": "#/$defs/Fourth"}), &json!({"$ref": "#/$defs/Whole"}), &json!({"maxProperties": 1})),
-    UnknownContainmentReason::DifferenceTooLarge;
-    "property names constrained by references to objects"
-)]
-#[test_case(
     &json!({"not": {}}),
     &beside_nested_negations(
         &json!({"not": {"$ref": "#/$defs/Limited"}}),
@@ -11057,10 +11052,10 @@ fn satisfiability_reads_a_definition_once_per_required_key(
 }
 
 // Every level asks for a value its `not` takes, and the differences built to find one ask for the
-// same values again.
+// same values and check them against the same definitions again.
 #[test]
 fn satisfiability_builds_a_value_outside_a_definition_once() {
-    const LEVELS: usize = 20;
+    const LEVELS: usize = 32;
     let reference = |name: &str, level: usize| json!({"$ref": format!("#/$defs/{name}{level}")});
     let mut definitions = Map::new();
     for level in 0..LEVELS {
@@ -13247,7 +13242,7 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
 #[test_case(
     &details_with_two_choices(&json!({"properties": {"rank": {"properties": {"meta": {"type": "array"}}}}}), &json!({"not": {"required": ["note"]}})),
     &details_with_two_choices(&json!({"properties": {"rank": {"properties": {"meta": {"type": "array"}}}, "note": {"type": "string"}}}), &json!({"not": {"required": ["note"]}})),
-    Containment::Unknown(UnknownContainmentReason::DifferenceTooLarge);
+    Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound);
     "a branch narrowed inside a oneOf beside branches that reject what it stops accepting whatever keys are added"
 )]
 #[test_case(
@@ -13662,6 +13657,12 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     &json!({"items": {"type": "object"}}),
     Containment::No;
     "an element without keys beside elements of other types"
+)]
+#[test_case(
+    &nested_negations(&json!({"$ref": "#/$defs/Whole"}), &json!({"$ref": "#/$defs/Fifth"}), &json!({"required": ["a"]})),
+    &nested_negations(&json!({"$ref": "#/$defs/Fourth"}), &json!({"$ref": "#/$defs/Whole"}), &json!({"maxProperties": 1})),
+    Containment::No;
+    "property names constrained by references to objects"
 )]
 fn covers_decides(outer: &Value, inner: &Value, expected: Containment) {
     let outer = canonicalize(outer).expect("canonicalizes");

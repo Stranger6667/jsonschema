@@ -46,8 +46,8 @@ pub(crate) use nodes::{NodeResults, NodeSharing, Nodes};
 pub(crate) use number_leaves::NumberLeaves;
 pub(crate) use object_leaves::ObjectLeaves;
 pub(crate) use property_map::PropertyMap;
-pub(crate) use raw::RawJson;
 pub use raw::RawReason;
+pub(crate) use raw::{hash_value, RawJson};
 pub(crate) use string_leaves::StringLeaves;
 pub(crate) use verdict::{NumberForm, UncheckableKeyword, Verdict};
 
@@ -543,8 +543,8 @@ pub(crate) enum ObjectViolation {
     NameFails(Schema),
     /// Some key outside `names` and matching none of `patterns` has a value failing `additional`.
     UndeclaredValueFails {
-        names: Vec<Arc<str>>,
-        patterns: Vec<Arc<str>>,
+        names: Arc<[Arc<str>]>,
+        patterns: Arc<[Arc<str>]>,
         additional: Schema,
     },
     /// Some key matching `pattern` has a value failing `schema`.

@@ -139,6 +139,7 @@
 - Stack overflow in `CanonicalSchema.intersect()`, `union()`, `subtract()` and `negate()` for some recursive schemas.
 - Stack overflow in `canonicalize()` for `unevaluatedProperties` or `unevaluatedItems` beside a long chain of `$ref`s.
 - `CanonicalSchema.satisfiability()` answering `EXAMPLE_NOT_FOUND` instead of `NO` for a `$ref` to a recursive definition beside a `type` that the definition does not accept.
+- `CanonicalSchema.satisfiability()` answering `EXAMPLE_NOT_FOUND` instead of `YES` for some arrays with both `uniqueItems` and `contains`.
 - Two branches per property instead of one in `canonicalize()` output for a `not` over an object with 60 or more required `$ref` properties.
 - `canonicalize()` writing out a `$ref` beside a `not` that excludes none of its values.
 - `canonicalize()` keeping the keywords of a schema that accepts no value because its root and a definition require each other.

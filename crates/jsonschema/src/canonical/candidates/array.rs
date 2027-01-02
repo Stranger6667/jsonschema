@@ -4,15 +4,12 @@ use std::ops::ControlFlow;
 use serde_json::Value;
 
 use super::{holds, keep_accepted, required_length, Visit, Walk};
-use crate::{
-    canonical::{
-        algebra,
-        ir::{
-            ArrayLeaf, BoundCardinality, ContainsConstraint, Distinctness, Schema, SchemaKind,
-            UncheckableKeyword, Verdict,
-        },
+use crate::canonical::{
+    algebra,
+    ir::{
+        ArrayLeaf, BoundCardinality, ContainsConstraint, Distinctness, Schema, SchemaKind,
+        UncheckableKeyword, Verdict,
     },
-    JsonType,
 };
 
 /// Candidates checked per search for an element valid under a `contains` schema and the schema of
@@ -315,19 +312,10 @@ const TYPE_HOPS: usize = 8;
 /// Whether `schema` holds no value of `value`'s type, as its kind alone tells: `accepts_value`
 /// would turn the value down. `false` wherever the kind does not tell.
 fn rejects_type<'a>(schema: &'a Schema, value: &Value, walk: &Walk<'a, '_>) -> bool {
-    // Integers and other numbers are one type here: which numbers a schema holds is the check's call.
-    let ty = match value {
-        Value::Null => JsonType::Null,
-        Value::Bool(_) => JsonType::Boolean,
-        Value::Number(_) => JsonType::Number,
-        Value::String(_) => JsonType::String,
-        Value::Array(_) => JsonType::Array,
-        Value::Object(_) => JsonType::Object,
-    };
     let mut schema = schema;
     for _ in 0..TYPE_HOPS {
         let SchemaKind::Reference(uri) = schema.kind() else {
-            return kind_rejects_type(schema.kind(), ty);
+            return algebra::kind_rejects_type(schema.kind(), value);
         };
         let Some(named) = (walk.target)(uri) else {
             return false;
@@ -335,32 +323,6 @@ fn rejects_type<'a>(schema: &'a Schema, value: &Value, walk: &Walk<'a, '_>) -> b
         schema = named;
     }
     false
-}
-
-/// `rejects_type` for a kind other than a pointer.
-fn kind_rejects_type(kind: &SchemaKind, ty: JsonType) -> bool {
-    match kind {
-        SchemaKind::Integer(_) | SchemaKind::Number(_) => ty != JsonType::Number,
-        SchemaKind::String(_) => ty != JsonType::String,
-        SchemaKind::Array(_) => ty != JsonType::Array,
-        SchemaKind::Object(_) => ty != JsonType::Object,
-        SchemaKind::MultiType(set) => {
-            let holds =
-                set.contains(ty) || (ty == JsonType::Number && set.contains(JsonType::Integer));
-            !holds
-        }
-        SchemaKind::False => true,
-        SchemaKind::True
-        | SchemaKind::Const(_)
-        | SchemaKind::Enum(_)
-        | SchemaKind::TypedGroup { .. }
-        | SchemaKind::AllOf(_)
-        | SchemaKind::AnyOf(_)
-        | SchemaKind::OneOf(_)
-        | SchemaKind::Not(_)
-        | SchemaKind::Reference(_)
-        | SchemaKind::Raw(_) => false,
-    }
 }
 
 #[cfg(test)]

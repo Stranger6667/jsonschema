@@ -1,14 +1,7 @@
 //! The intersections a run has taken, for when it reaches the same pair of schemas again.
-use std::{cmp::Ordering, mem};
+use std::cmp::Ordering;
 
-use ahash::AHashMap;
-
-use crate::canonical::ir::Schema;
-
-/// How much the intersections remembered since the last turnover may hold, counted as
-/// [`size_of_pair`] does. An `allOf` over many branches takes one intersection per branch, each
-/// holding all properties so far, so the pairs alone do not tell how much memory they need.
-const CAPACITY: usize = 1 << 21;
+use crate::canonical::{ir::Schema, recent_results::RecentResults};
 
 /// What remembering a pair costs beside the three schemas.
 const PAIR_OVERHEAD: usize = 4;
@@ -40,44 +33,26 @@ impl SchemaPair {
     }
 }
 
-/// The intersections taken lately. Once `recent` holds [`CAPACITY`] it becomes `older`, and the
-/// pairs of `older` nobody asked about since are forgotten.
+/// The intersections taken lately.
 #[derive(Default)]
-pub(super) struct Intersections {
-    recent: AHashMap<SchemaPair, Intersection>,
-    older: AHashMap<SchemaPair, Intersection>,
-    /// What `recent` holds.
-    held: usize,
-}
+pub(super) struct Intersections(RecentResults<SchemaPair, Intersection>);
 
 impl Intersections {
     pub(super) fn recall(&mut self, left: &Schema, right: &Schema) -> Option<Intersection> {
-        let pair = SchemaPair::of(left.clone(), right.clone());
-        if let Some(known) = self.recent.get(&pair) {
-            return Some(known.clone());
-        }
-        let known = self.older.remove(&pair)?;
-        self.insert(pair, known.clone());
-        Some(known)
+        self.0
+            .recall(SchemaPair::of(left.clone(), right.clone()), size_of_pair)
     }
 
     pub(super) fn remember(&mut self, left: Schema, right: Schema, intersection: Intersection) {
-        self.insert(SchemaPair::of(left, right), intersection);
-    }
-
-    fn insert(&mut self, pair: SchemaPair, intersection: Intersection) {
-        self.held += size_of_pair(&pair, &intersection.result);
-        self.recent.insert(pair, intersection);
-        if self.held > CAPACITY {
-            self.older = mem::take(&mut self.recent);
-            self.held = 0;
-        }
+        let pair = SchemaPair::of(left, right);
+        let size = size_of_pair(&pair, &intersection);
+        self.0.insert(pair, intersection, size);
     }
 }
 
-fn size_of_pair(pair: &SchemaPair, result: &Schema) -> usize {
+fn size_of_pair(pair: &SchemaPair, intersection: &Intersection) -> usize {
     PAIR_OVERHEAD
         + pair.first.kind().own_entries()
         + pair.second.kind().own_entries()
-        + result.kind().own_entries()
+        + intersection.result.kind().own_entries()
 }

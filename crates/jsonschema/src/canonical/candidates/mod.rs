@@ -117,7 +117,8 @@ fn search_on_one_value<'a>(
     ctx: &CanonicalizationContext,
     visit: &mut Visit<'_>,
 ) -> ControlFlow<()> {
-    if depth == 0 || budget.get() == 0 {
+    // Once the run is out of intersections, it takes no value this walk would find.
+    if depth == 0 || budget.get() == 0 || ctx.outgrew_distribution() {
         return ControlFlow::Continue(());
     }
     budget.set(budget.get() - 1);
@@ -293,14 +294,15 @@ impl<'a> Walk<'a, '_> {
         found
     }
 
-    /// Whether asking again would build the same. A walk out of nodes built nothing it would have
-    /// built with more of them.
+    /// Whether asking again would build the same. A walk that ran out built nothing it would have
+    /// built with more to spend.
     fn is_settled(&self, found: Option<&Value>) -> bool {
-        found.is_some() || !self.is_out_of_nodes()
+        found.is_some() || !self.ran_out()
     }
 
-    pub(super) fn is_out_of_nodes(&self) -> bool {
-        self.budget.get() == 0
+    /// Whether the walk is out of nodes, or the run out of intersections.
+    pub(super) fn ran_out(&self) -> bool {
+        self.budget.get() == 0 || self.ctx.outgrew_distribution()
     }
 
     pub(super) fn ctx(&self) -> &CanonicalizationContext {

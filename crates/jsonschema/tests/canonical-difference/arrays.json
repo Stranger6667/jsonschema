@@ -247,7 +247,6 @@
       "uniqueItems": true,
       "minItems": 2
     },
-    "relation": "narrow",
-    "pending": ["old-new"]
+    "relation": "narrow"
   }
 ]
