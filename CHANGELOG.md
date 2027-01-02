@@ -27,6 +27,7 @@
 - `evaluate` up to 17x faster, with less memory, for `contains` that rejects most items and for `if` that rejects the instance.
 - First `is_valid` call for `allOf` in time proportional to the number of properties its branches declare instead of the square of that number.
 - `uniqueItems` in time proportional to the number of items instead of its square for numbers that round to the same `f64`, with the `arbitrary-precision` feature.
+- Validation up to 10x faster for recursive schemas where many definitions check the same string or number.
 - `multipleOf` with a fractional divisor up to 7x faster, and up to 70x faster with the `arbitrary-precision` feature.
 - `const`, `enum` and numeric bounds with fractions up to 20x faster with the `arbitrary-precision` feature.
 - Validating JSON text up to 18x faster on objects checked against `required` with more than 16 names.

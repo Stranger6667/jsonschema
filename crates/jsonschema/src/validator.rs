@@ -155,8 +155,7 @@ pub(crate) struct AssumedKey {
 pub(crate) enum MemoKey {
     /// A container, for the whole run.
     Container(NodeIdentity),
-    /// A scalar, while the outermost walk of a kept target on it runs: scalars built during the
-    /// run, such as property names, reuse one address for different values.
+    /// A scalar, by the number [`ScalarScopes`] gave it.
     Scalar(u64),
 }
 
@@ -168,46 +167,185 @@ impl MemoKey {
     }
 }
 
-/// The scalars that the outermost walks of kept `$ref` targets running are on, with their keys.
+/// Bytes [`ScalarScopes`] holds after which it forgets its scalars.
+const SCALARS_CAPACITY: usize = 1 << 22;
+
+/// A scalar with kept results.
+#[derive(Clone)]
+pub(crate) struct KeptScalar {
+    value: Arc<Value>,
+    number: u64,
+}
+
+impl KeptScalar {
+    /// The scalar's number if `instance`, which has its identity, still holds its value. Scalars
+    /// built during the run, such as property names, reuse one address for different values.
+    pub(crate) fn number_of<F: Json>(&self, instance: &F::Node<'_>) -> Option<u64> {
+        let unchanged = match &*self.value {
+            Value::String(text) => instance.as_string().as_deref() == Some(text),
+            // As written: `1` and `1.0` differ in Draft 4
+            value => *instance.to_value() == *value,
+        };
+        unchanged.then_some(self.number)
+    }
+}
+
+/// What is known of an identity that an outermost walk was on.
+enum SeenScalar {
+    /// One walk got results. Most scalars see no other, so nothing outlives it.
+    Once,
+    /// The results of later walks are kept.
+    Kept(KeptScalar),
+    /// It was on different values, so results kept for one would rarely serve again.
+    Reused,
+}
+
+/// The scalars that the outermost walks of kept `$ref` targets running are on, and those that have
+/// kept results. Nothing here reads an instance: that can run code which validates again.
 ///
 /// Nodes alive at once never share an identity, so while the outermost walk on a scalar runs,
 /// every walk on its identity is on it.
 #[derive(Default)]
 pub(crate) struct ScalarScopes {
-    open: Vec<(NodeIdentity, u64)>,
-    opened: u64,
+    open: Vec<OpenScalar>,
+    numbered: u64,
+    seen: AHashMap<NodeIdentity, SeenScalar>,
+    /// Bytes `seen` holds.
+    held: usize,
+}
+
+/// A scalar that a walk runs on.
+#[derive(Clone, Copy)]
+pub(crate) struct OpenScalar {
+    identity: NodeIdentity,
+    number: u64,
+    has_results: bool,
 }
 
 impl ScalarScopes {
-    /// The key of `identity`'s results, and whether this walk is the outermost one on it, which
-    /// then ends with [`Self::end`].
+    /// The key of the results of the scalar that the innermost walk is on, if that is `identity`.
     #[inline]
-    pub(crate) fn start(&mut self, identity: NodeIdentity) -> (MemoKey, bool) {
-        if let Some(&(scalar, scope)) = self.open.last() {
-            if scalar == identity {
-                return (MemoKey::Scalar(scope), false);
-            }
+    pub(crate) fn running(&self, identity: NodeIdentity) -> Option<MemoKey> {
+        self.open
+            .last()
+            .filter(|scalar| scalar.identity == identity)
+            .map(|scalar| MemoKey::Scalar(scalar.number))
+    }
+
+    #[inline]
+    pub(crate) fn has_seen(&self) -> bool {
+        !self.seen.is_empty()
+    }
+
+    /// The scalar with kept results that `identity` was last seen on.
+    pub(crate) fn kept(&self, identity: NodeIdentity) -> Option<&KeptScalar> {
+        match self.seen.get(&identity)? {
+            SeenScalar::Kept(scalar) => Some(scalar),
+            SeenScalar::Once | SeenScalar::Reused => None,
         }
-        self.opened += 1;
-        self.open.push((identity, self.opened));
-        (MemoKey::Scalar(self.opened), true)
+    }
+
+    /// The number of `instance`, which has `identity`, if it has kept results.
+    #[inline(never)]
+    fn kept_number<F: Json>(&self, identity: NodeIdentity, instance: &F::Node<'_>) -> Option<u64> {
+        self.kept(identity)?.number_of::<F>(instance)
+    }
+
+    /// Whether later walks on `identity` find the results kept under `key`.
+    fn keeps(&self, identity: NodeIdentity, key: MemoKey) -> bool {
+        self.kept(identity)
+            .is_some_and(|scalar| MemoKey::Scalar(scalar.number) == key)
+    }
+
+    /// Starts the outermost walk on a scalar, which ends with [`Self::end`]. `number` is the one
+    /// it has from an earlier walk.
+    #[inline]
+    pub(crate) fn start(&mut self, identity: NodeIdentity, number: Option<u64>) -> MemoKey {
+        let number = number.unwrap_or_else(|| self.next_number());
+        self.open.push(OpenScalar {
+            identity,
+            number,
+            has_results: false,
+        });
+        MemoKey::Scalar(number)
     }
 
     #[inline]
-    pub(crate) fn end(&mut self) {
-        self.open.pop();
+    fn next_number(&mut self) -> u64 {
+        self.numbered += 1;
+        self.numbered
     }
 
-    /// Drops the scopes a run left open when it unwound.
+    /// A result was kept for the scalar of the innermost walk.
+    pub(crate) fn record_result(&mut self) {
+        self.open
+            .last_mut()
+            .expect("a walk on a scalar runs")
+            .has_results = true;
+    }
+
+    /// Ends the innermost walk. Returns its scalar if it got results.
+    #[inline]
+    pub(crate) fn end(&mut self) -> Option<OpenScalar> {
+        self.open.pop().filter(|scalar| scalar.has_results)
+    }
+
+    /// Whether the results of `scalar`, whose walk ended, are kept from here on, with
+    /// [`Self::keep`].
+    pub(crate) fn comes_back(&mut self, scalar: OpenScalar) -> bool {
+        if self.held >= SCALARS_CAPACITY {
+            self.forget();
+        }
+        match self.seen.entry(scalar.identity) {
+            Entry::Vacant(entry) => {
+                entry.insert(SeenScalar::Once);
+                self.held += std::mem::size_of::<(NodeIdentity, SeenScalar)>();
+                false
+            }
+            Entry::Occupied(mut entry) => match entry.get() {
+                SeenScalar::Once => true,
+                SeenScalar::Kept(kept) => {
+                    if kept.number != scalar.number {
+                        entry.insert(SeenScalar::Reused);
+                    }
+                    false
+                }
+                SeenScalar::Reused => false,
+            },
+        }
+    }
+
+    pub(crate) fn keep(&mut self, scalar: OpenScalar, value: Value) {
+        self.held += std::mem::size_of::<Value>();
+        if let Value::String(text) = &value {
+            self.held += text.len();
+        }
+        self.seen.insert(
+            scalar.identity,
+            SeenScalar::Kept(KeptScalar {
+                value: Arc::new(value),
+                number: scalar.number,
+            }),
+        );
+    }
+
+    fn forget(&mut self) {
+        self.seen.clear();
+        self.held = 0;
+    }
+
+    /// Drops what the previous run left.
     #[cfg(feature = "macros")]
     #[inline]
     pub(crate) fn clear(&mut self) {
         self.open.clear();
+        if !self.seen.is_empty() {
+            self.forget();
+        }
     }
 }
 
-/// The key of a walk of a kept `$ref` target, from [`ValidationContext::start_memo_scope`] to
-/// [`ValidationContext::end_memo_scope`].
+/// The key of a walk of a kept `$ref` target, until [`ValidationContext::end_memo_scope`].
 #[derive(Clone, Copy)]
 pub(crate) struct MemoScope {
     pub(crate) key: Option<MemoKey>,
@@ -215,7 +353,7 @@ pub(crate) struct MemoScope {
 }
 
 impl MemoScope {
-    /// [`ValidationContext::start_memo_scope`] for containers only.
+    /// Has no key for a scalar, which [`ValidationContext::start_scalar_scope`] is for.
     #[inline]
     pub(crate) fn container<F: Json>(instance: &F::Node<'_>) -> MemoScope {
         MemoScope {
@@ -258,7 +396,7 @@ struct LazyState {
     cycle_results: KeptCycleResults,
     /// `$ref` targets and containers for which `validate` and `iter_errors` report nothing.
     reports_nothing: Option<AHashSet<(usize, MemoKey)>>,
-    /// `is_valid_cache` for scalars, by the scope of each.
+    /// `is_valid_cache` for scalars, by the number of each.
     scalar_results: Option<AHashMap<(usize, u64), bool>>,
     scalar_scopes: ScalarScopes,
     /// Only created once validation comes back to a container it is checking.
@@ -826,38 +964,53 @@ impl ValidationContext {
         }
     }
 
-    /// The key `instance`'s results are kept under while a kept target walks it; the scope ends
-    /// with [`Self::end_memo_scope`].
+    /// The key a scalar's results are kept under while a kept target walks it; the scope ends with
+    /// [`Self::end_memo_scope`].
     #[inline]
-    pub(crate) fn start_memo_scope<F: Json>(&mut self, instance: &F::Node<'_>) -> MemoScope {
-        if let Some(identity) = instance.container_identity() {
+    pub(crate) fn start_scalar_scope<F: Json>(&mut self, instance: &F::Node<'_>) -> MemoScope {
+        let Some(identity) = instance.identity() else {
             return MemoScope {
-                key: Some(MemoKey::Container(identity)),
+                key: None,
+                opened: false,
+            };
+        };
+        let scopes = &mut self.lazy().scalar_scopes;
+        if let Some(key) = scopes.running(identity) {
+            return MemoScope {
+                key: Some(key),
                 opened: false,
             };
         }
-        match instance.identity() {
-            Some(identity) => self.start_scalar_scope(identity),
-            None => MemoScope {
-                key: None,
-                opened: false,
-            },
+        let number = if scopes.has_seen() {
+            scopes.kept_number::<F>(identity, instance)
+        } else {
+            None
+        };
+        MemoScope {
+            key: Some(scopes.start(identity, number)),
+            opened: true,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn end_memo_scope<F: Json>(&mut self, scope: MemoScope, instance: &F::Node<'_>) {
+        if scope.opened {
+            self.end_scalar_scope::<F>(instance);
+        }
+    }
+
+    #[inline]
+    fn end_scalar_scope<F: Json>(&mut self, instance: &F::Node<'_>) {
+        if let Some(scalar) = self.lazy().scalar_scopes.end() {
+            self.keep_scalar::<F>(scalar, instance);
         }
     }
 
     #[inline(never)]
-    fn start_scalar_scope(&mut self, identity: NodeIdentity) -> MemoScope {
-        let (key, opened) = self.lazy().scalar_scopes.start(identity);
-        MemoScope {
-            key: Some(key),
-            opened,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn end_memo_scope(&mut self, scope: MemoScope) {
-        if scope.opened {
-            self.lazy().scalar_scopes.end();
+    fn keep_scalar<F: Json>(&mut self, scalar: OpenScalar, instance: &F::Node<'_>) {
+        let scopes = &mut self.lazy().scalar_scopes;
+        if scopes.comes_back(scalar) {
+            scopes.keep(scalar, instance.to_value().into_owned());
         }
     }
 
@@ -870,17 +1023,17 @@ impl ValidationContext {
                 let cache = self.is_valid_cache.as_ref()?;
                 cache.get(&(node_id, identity)).copied()
             }
-            MemoKey::Scalar(scope) => self.cached_scalar_result(node_id, scope),
+            MemoKey::Scalar(number) => self.cached_scalar_result(node_id, number),
         }
     }
 
     #[inline(never)]
-    fn cached_scalar_result(&self, node_id: usize, scope: u64) -> Option<bool> {
+    fn cached_scalar_result(&self, node_id: usize, number: u64) -> Option<bool> {
         let state = self.lazy.0.as_ref()?;
         state
             .scalar_results
             .as_ref()?
-            .get(&(node_id, scope))
+            .get(&(node_id, number))
             .copied()
     }
 
@@ -898,15 +1051,10 @@ impl ValidationContext {
         Some(std::mem::replace(&mut self.cycle, walk))
     }
 
-    /// `container` identifies the instance if it keeps its identity for the whole run.
     #[inline]
-    pub(crate) fn end_cycle_walk(
-        &mut self,
-        interrupted: CycleWalk,
-        container: Option<NodeIdentity>,
-    ) {
+    pub(crate) fn end_cycle_walk(&mut self, interrupted: CycleWalk) {
         if self.cycle.keeps_results() {
-            self.lazy().cycle_results.end(container);
+            self.lazy().cycle_results.end();
         }
         self.cycle = interrupted;
     }
@@ -927,12 +1075,51 @@ impl ValidationContext {
     /// Counts a visit to a target past those [`Self::is_short_revisit`] counts, from which on the
     /// walk keeps results.
     #[inline]
-    pub(crate) fn revisit_cycle(&mut self) {
+    pub(crate) fn revisit_cycle<F: Json>(&mut self, instance: &F::Node<'_>) {
         if self.cycle.visits == CYCLE_MIN_VISITS {
             self.cycle.visits += 1;
-            let instance = self.cycle.instance;
-            self.lazy().cycle_results.start(instance);
+            self.start_cycle_results::<F>(instance);
         }
+    }
+
+    /// Whether the walk that just started on `instance` takes up the results an earlier walk left
+    /// for a scalar. It then keeps its own from the first visit on.
+    #[inline]
+    pub(crate) fn resume_scalar_walk<F: Json>(&mut self, instance: &F::Node<'_>) -> bool {
+        // A container can have the address of an earlier scalar
+        instance.container_identity().is_none() && self.resume_kept_scalar::<F>(instance)
+    }
+
+    #[inline(never)]
+    fn resume_kept_scalar<F: Json>(&mut self, instance: &F::Node<'_>) -> bool {
+        let identity = self.cycle.instance;
+        let state = self.lazy();
+        let resumes = state
+            .scalar_scopes
+            .kept_number::<F>(identity, instance)
+            .is_some_and(|number| state.cycle_results.resume_scalar(number));
+        if resumes {
+            self.cycle.visits = CYCLE_MIN_VISITS + 1;
+        }
+        resumes
+    }
+
+    #[inline(never)]
+    fn start_cycle_results<F: Json>(&mut self, instance: &F::Node<'_>) {
+        let key = MemoKey::container::<F>(instance).or_else(|| self.scalar_walk_key::<F>(instance));
+        self.lazy().cycle_results.start(key);
+    }
+
+    /// The key of the running walk's results if they outlive it.
+    #[inline(never)]
+    fn scalar_walk_key<F: Json>(&mut self, instance: &F::Node<'_>) -> Option<MemoKey> {
+        let scope = self.start_scalar_scope::<F>(instance);
+        self.lazy().scalar_scopes.record_result();
+        self.end_memo_scope::<F>(scope, instance);
+        let identity = self.cycle.instance;
+        scope
+            .key
+            .filter(|&key| self.lazy().scalar_scopes.keeps(identity, key))
     }
 
     /// Whether a keyword is collecting the evaluated members of `instance`.
@@ -1050,16 +1237,18 @@ impl ValidationContext {
                     .get_or_insert_with(AHashMap::default)
                     .insert((node_id, identity), result);
             }
-            MemoKey::Scalar(scope) => self.cache_scalar_result(node_id, scope, result),
+            MemoKey::Scalar(number) => self.cache_scalar_result(node_id, number, result),
         }
     }
 
     #[inline(never)]
-    fn cache_scalar_result(&mut self, node_id: usize, scope: u64, result: bool) {
-        self.lazy()
+    fn cache_scalar_result(&mut self, node_id: usize, number: u64, result: bool) {
+        let state = self.lazy();
+        state.scalar_scopes.record_result();
+        state
             .scalar_results
             .get_or_insert_with(AHashMap::default)
-            .insert((node_id, scope), result);
+            .insert((node_id, number), result);
     }
 
     /// Whether an earlier errors-path visit of `node_id` reported nothing for the instance.
@@ -1083,7 +1272,11 @@ impl ValidationContext {
 
     #[inline(never)]
     fn keep_nothing_reported(&mut self, node_id: usize, key: MemoKey) {
-        self.lazy()
+        let state = self.lazy();
+        if matches!(key, MemoKey::Scalar(_)) {
+            state.scalar_scopes.record_result();
+        }
+        state
             .reports_nothing
             .get_or_insert_with(AHashSet::default)
             .insert((node_id, key));

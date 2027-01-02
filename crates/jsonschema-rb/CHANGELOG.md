@@ -23,6 +23,7 @@
 - `evaluate` up to 17x faster, with less memory, for `contains` that rejects most items and for `if` that rejects the instance.
 - First `is_valid` call for `allOf` in time proportional to the number of properties its branches declare instead of the square of that number.
 - `uniqueItems` in time proportional to the number of items instead of its square for numbers that round to the same double.
+- Validation up to 10x faster for recursive schemas where many definitions check the same string or number.
 - `JsonTextValidator` up to 18x faster on objects checked against `required` with more than 16 names.
 - `JsonTextValidator#each_error` in time proportional to the number of errors inside a large array or object instead of its square.
 
