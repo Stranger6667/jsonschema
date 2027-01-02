@@ -19,8 +19,9 @@ use crate::{
     canonical::{
         emptiness,
         intersections::{Intersection, Intersections, SchemaPair},
-        ir::{NodeSharing, Schema, StringFormat},
+        ir::{NodeSharing, NumberForm, Schema, StringFormat, UncheckableKeyword, Verdict},
         schema::DefinitionMap,
+        value_checks::{CheckedValue, PastCheck, ValueCheck, ValueChecks},
     },
     compiler::formats_are_assertions_by_default,
     keywords::format::BuiltinFormat,
@@ -160,6 +161,8 @@ pub(crate) struct CanonicalizationContext {
     /// An `allOf` over unions takes the product of their branches, which reaches the same pair
     /// of nodes many times.
     intersections: RefCell<Intersections>,
+    /// Verdicts on values checked against a schema.
+    value_checks: RefCell<ValueChecks>,
     /// The intersections being computed. A union compares its branches by intersecting them, and a
     /// branch may be a `$ref` whose target leads back to a pair further up the stack.
     unfinished: RefCell<AHashSet<SchemaPair>>,
@@ -277,6 +280,7 @@ impl CanonicalizationContext {
             pattern_inclusions: RefCell::new(AHashMap::new()),
             pattern_strings: RefCell::new(AHashMap::new()),
             intersections: RefCell::default(),
+            value_checks: RefCell::default(),
             unfinished: RefCell::new(AHashSet::new()),
             one_of_unions: RefCell::new(AHashMap::new()),
             uncheckable_keywords: RefCell::new(AHashMap::new()),
@@ -360,6 +364,7 @@ impl CanonicalizationContext {
         self.guarded.take();
         self.decided.get_mut().clear();
         self.unreadable.get_mut().clear();
+        self.value_checks.take();
         Arc::make_mut(definitions)
     }
 
@@ -459,6 +464,7 @@ impl CanonicalizationContext {
             ctx: self,
             depth,
             outside: self.intersections.take(),
+            outside_checks: self.value_checks.take(),
             unfinished: self.unfinished.take(),
             outside_unions: self.one_of_unions.take(),
             attempted: self.attempted.take(),
@@ -981,6 +987,43 @@ impl CanonicalizationContext {
         Some(remembered.result)
     }
 
+    /// Whether `schema` accepts `value`, from `check` or from an earlier check of an equal value.
+    pub(crate) fn checking_value(
+        &self,
+        schema: &Schema,
+        value: &CheckedValue<'_>,
+        uncheckable: UncheckableKeyword,
+        form: NumberForm,
+        check: impl FnOnce() -> Verdict,
+    ) -> Verdict {
+        let asked = ValueCheck::of(schema, value, uncheckable, form);
+        let past = self.value_checks.borrow_mut().recall(&asked, value);
+        let repeated = match past {
+            PastCheck::Decided { verdict, unchecked } => {
+                if unchecked {
+                    self.record_unchecked_reading();
+                }
+                return verdict;
+            }
+            PastCheck::Repeated => true,
+            PastCheck::New => false,
+        };
+        let ((verdict, inexact), unchecked) = self.probe_unchecked(|| self.probe(check));
+        if unchecked {
+            self.record_unchecked_reading();
+        }
+        // An approximated verdict depends on what the run could still spend, or on the
+        // intersections it was computing.
+        if inexact {
+            self.record_inexact_intersection();
+        } else if repeated && !self.outgrew_distribution() {
+            self.value_checks
+                .borrow_mut()
+                .remember(asked, value, verdict, unchecked);
+        }
+        verdict
+    }
+
     /// Run `compute`, which takes the intersection of this pair. `None` where that intersection is
     /// being computed already: starting it again would never end.
     pub(crate) fn computing_intersection<T>(
@@ -1051,6 +1094,8 @@ struct Held<'a> {
     depth: usize,
     /// What the run remembered before this assumption, which holds without it.
     outside: Intersections,
+    /// The values checked before this assumption, whose verdicts hold without it.
+    outside_checks: ValueChecks,
     /// The intersections being computed when this assumption started, which hold without it.
     unfinished: AHashSet<SchemaPair>,
     /// The `oneOf` unions the run remembered before this assumption.
@@ -1069,6 +1114,7 @@ impl Drop for Held<'_> {
         );
         assumed.truncate(self.depth);
         *self.ctx.intersections.borrow_mut() = mem::take(&mut self.outside);
+        *self.ctx.value_checks.borrow_mut() = mem::take(&mut self.outside_checks);
         *self.ctx.unfinished.borrow_mut() = mem::take(&mut self.unfinished);
         *self.ctx.one_of_unions.borrow_mut() = mem::take(&mut self.outside_unions);
         *self.ctx.attempted.borrow_mut() = mem::take(&mut self.attempted);

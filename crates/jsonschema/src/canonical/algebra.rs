@@ -1,14 +1,15 @@
 //! Set algebra over canonical IR nodes.
 use std::{
-    cell::{Cell, OnceCell},
+    cell::Cell,
     cmp::Ordering,
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
+    mem,
     ops::ControlFlow,
     slice,
     sync::Arc,
 };
 
-use ahash::{AHashMap, AHashSet};
+use ahash::AHashSet;
 use serde_json::Value;
 
 use crate::{
@@ -24,7 +25,9 @@ use crate::{
             ObjectLeaves, ObjectViolation, PropertyMap, Round, Schema, SchemaKind, Side,
             StringFormat, StringLeaf, StringLeaves, UncheckableKeyword, Verdict,
         },
-        negate, parse, DefinitionMap,
+        negate, parse,
+        value_checks::CheckedValue,
+        DefinitionMap,
     },
     JsonType, JsonTypeSet,
 };
@@ -2669,6 +2672,7 @@ fn holds_a_value_the_siblings_miss(
 }
 
 /// An object leaf beside the node packing it gave, when it has one.
+#[derive(Default)]
 struct PackedLeaf {
     leaf: ObjectLeaf,
     node: Option<Schema>,
@@ -2689,16 +2693,18 @@ fn packed_leaves(
         .iter()
         .enumerate()
         .map(|(index, leaf)| {
-            let cached = cache
-                .iter()
+            cache
+                .iter_mut()
                 .skip(index)
                 .take(2)
                 .find(|entry| entry.node.is_some() && entry.leaf == *leaf)
-                .and_then(|entry| entry.node.clone());
-            PackedLeaf {
-                leaf: leaf.clone(),
-                node: Some(cached.unwrap_or_else(|| object_leaf(leaf.clone(), ctx))),
-            }
+                .map_or_else(
+                    || PackedLeaf {
+                        leaf: leaf.clone(),
+                        node: Some(object_leaf(leaf.clone(), ctx)),
+                    },
+                    mem::take,
+                )
         })
         .collect();
     let packed = fresh
@@ -5710,11 +5716,10 @@ fn accepts_in_form(
 ) -> Verdict {
     accepts_one_value(
         schema,
-        value,
+        &CheckedValue::new(value),
         uncheckable,
         form,
         ctx,
-        &OnceCell::new(),
         &mut TargetVerdicts::new(),
     )
 }
@@ -5722,20 +5727,97 @@ fn accepts_in_form(
 /// What each target read so far says about one value. A schema can combine several pointers to
 /// one target, and targets that combine the same pointers can nest, so without this map one walk
 /// would check the value against the same target many times.
-type TargetVerdicts = AHashMap<Arc<str>, Verdict>;
+type TargetVerdicts = BTreeMap<Arc<str>, Verdict>;
 
-/// [`accepts_in_form`] with the targets already read against `value`. `member` is `value` as a
-/// `const` node, built once for every schema of the walk: a large value would otherwise be copied
-/// for each one.
+/// [`accepts_in_form`] with the targets already read against `value`.
 fn accepts_one_value(
     schema: &Schema,
-    value: &Value,
+    value: &CheckedValue<'_>,
     uncheckable: UncheckableKeyword,
     form: NumberForm,
     ctx: &CanonicalizationContext,
-    member: &OnceCell<Schema>,
     targets: &mut TargetVerdicts,
 ) -> Verdict {
+    // A leaf of another type needs no copy of the value to intersect with.
+    if kind_rejects_type(schema.kind(), value.value()) {
+        return Verdict::Rejects;
+    }
+    let mut check = || check_one_value(schema, value, uncheckable, form, ctx, targets);
+    if applies_schemas(schema) {
+        ctx.checking_value(schema, value, uncheckable, form, check)
+    } else {
+        check()
+    }
+}
+
+/// Whether a schema of this kind holds no value of `value`'s type, as the kind alone tells. `false`
+/// wherever it does not tell.
+pub(crate) fn kind_rejects_type(kind: &SchemaKind, value: &Value) -> bool {
+    // Integers and other numbers are one type here: which numbers a schema holds is the check's call.
+    let ty = match value {
+        Value::Null => JsonType::Null,
+        Value::Bool(_) => JsonType::Boolean,
+        Value::Number(_) => JsonType::Number,
+        Value::String(_) => JsonType::String,
+        Value::Array(_) => JsonType::Array,
+        Value::Object(_) => JsonType::Object,
+    };
+    match kind {
+        SchemaKind::Integer(_) | SchemaKind::Number(_) => ty != JsonType::Number,
+        SchemaKind::String(_) => ty != JsonType::String,
+        SchemaKind::Array(_) => ty != JsonType::Array,
+        SchemaKind::Object(_) => ty != JsonType::Object,
+        SchemaKind::MultiType(set) => {
+            let holds =
+                set.contains(ty) || (ty == JsonType::Number && set.contains(JsonType::Integer));
+            !holds
+        }
+        SchemaKind::False => true,
+        SchemaKind::True
+        | SchemaKind::Const(_)
+        | SchemaKind::Enum(_)
+        | SchemaKind::TypedGroup { .. }
+        | SchemaKind::AllOf(_)
+        | SchemaKind::AnyOf(_)
+        | SchemaKind::OneOf(_)
+        | SchemaKind::Not(_)
+        | SchemaKind::Reference(_)
+        | SchemaKind::Raw(_) => false,
+    }
+}
+
+/// Whether checking a value against `schema` checks it, or a part of it, against other schemas.
+fn applies_schemas(schema: &Schema) -> bool {
+    match schema.kind() {
+        SchemaKind::Not(_)
+        | SchemaKind::AllOf(_)
+        | SchemaKind::AnyOf(_)
+        | SchemaKind::OneOf(_)
+        | SchemaKind::Object(_)
+        | SchemaKind::Array(_)
+        | SchemaKind::Reference(_) => true,
+        SchemaKind::True
+        | SchemaKind::False
+        | SchemaKind::Const(_)
+        | SchemaKind::Enum(_)
+        | SchemaKind::MultiType(_)
+        | SchemaKind::TypedGroup { .. }
+        | SchemaKind::String(_)
+        | SchemaKind::Integer(_)
+        | SchemaKind::Number(_)
+        | SchemaKind::Raw(_) => false,
+    }
+}
+
+fn check_one_value(
+    schema: &Schema,
+    checked: &CheckedValue<'_>,
+    uncheckable: UncheckableKeyword,
+    form: NumberForm,
+    ctx: &CanonicalizationContext,
+    targets: &mut TargetVerdicts,
+) -> Verdict {
+    let value = checked.value();
     // A keyword no checker covers is read the way a validator without one does, so a "yes" is
     // definite only when the value reaches none.
     let definite = |verdict: Verdict| match verdict {
@@ -5750,11 +5832,10 @@ fn accepts_one_value(
     let keyword_by_keyword = |targets: &mut TargetVerdicts| {
         definite(accepts_keyword_by_keyword(
             schema,
-            value,
+            checked,
             uncheckable,
             form,
             ctx,
-            member,
             targets,
         ))
     };
@@ -5763,15 +5844,13 @@ fn accepts_one_value(
     if holds_unreadable_reference(schema, ctx) {
         return keyword_by_keyword(targets);
     }
-    // Intersecting with a negation first expands it to one branch per property of the negated
-    // object, and intersecting with a `oneOf` keeps the two side by side.
-    let by_keyword = matches!(schema.kind(), SchemaKind::Not(_) | SchemaKind::OneOf(_))
-        .then(|| keyword_by_keyword(targets));
+    // Intersecting keeps whatever a pointer inside leaves undecided beside the value: a schema per
+    // branch, each simplified against the others.
+    let by_keyword = applies_schemas(schema).then(|| keyword_by_keyword(targets));
     if let Some(verdict @ (Verdict::Accepts | Verdict::Rejects)) = by_keyword {
         return verdict;
     }
-    let node =
-        member.get_or_init(|| Schema::new(SchemaKind::Const(CanonicalJson::from_value(value))));
+    let node = checked.node();
     // Out of intersections the result is `true`, which is wider than the member rather than
     // narrower - no refutation at all. Recorded again so the caller reads the approximation too.
     let ((intersection, inexact), unchecked) =
@@ -5825,15 +5904,15 @@ fn accepts_one_value(
 /// property or an element, which the value has finitely many of.
 fn accepts_keyword_by_keyword(
     schema: &Schema,
-    value: &Value,
+    checked: &CheckedValue<'_>,
     uncheckable: UncheckableKeyword,
     form: NumberForm,
     ctx: &CanonicalizationContext,
-    member: &OnceCell<Schema>,
     targets: &mut TargetVerdicts,
 ) -> Verdict {
+    let value = checked.value();
     let accepts = |schema: &Schema, targets: &mut TargetVerdicts| {
-        accepts_one_value(schema, value, uncheckable, form, ctx, member, targets)
+        accepts_one_value(schema, checked, uncheckable, form, ctx, targets)
     };
     match schema.kind() {
         SchemaKind::Reference(uri) => {
@@ -5961,7 +6040,7 @@ fn holds_unreadable_reference(schema: &Schema, ctx: &CanonicalizationContext) ->
         schema,
         ctx,
         &mut ReferenceWalk {
-            opened: AHashSet::new(),
+            opened: BTreeSet::new(),
             skipped: false,
         },
     )
@@ -5969,7 +6048,7 @@ fn holds_unreadable_reference(schema: &Schema, ctx: &CanonicalizationContext) ->
 
 /// The targets one walk for an unreadable pointer has opened.
 struct ReferenceWalk {
-    opened: AHashSet<Arc<str>>,
+    opened: BTreeSet<Arc<str>>,
     /// Whether the walk passed a target it had opened without a result the context records, so a
     /// "readable" result below it may still change once that target is read.
     skipped: bool,
@@ -6272,11 +6351,14 @@ fn intersect_object_leaves(
         (Some(left), Some(right)) => Some(intersect(left.clone(), right.clone(), ctx)),
         (only, None) | (None, only) => only.clone(),
     };
-    let mut violations = Vec::with_capacity(first.violations.len() + second.violations.len());
-    violations.extend(first.violations.iter().cloned());
-    violations.extend(second.violations.iter().cloned());
-    violations.sort();
-    violations.dedup();
+    // Most leaves repeat each other's violations, and equal ones compare by address.
+    let violations = merged(&first.violations, &second.violations, |left, right| {
+        if left == right {
+            Ordering::Equal
+        } else {
+            left.cmp(right)
+        }
+    });
     ObjectLeaf {
         sizes: first.sizes.clone().intersect(second.sizes.clone()),
         required,
@@ -7315,18 +7397,31 @@ fn merged_keys(first: &Arc<[Arc<str>]>, second: &Arc<[Arc<str>]>) -> Arc<[Arc<st
     if first.is_empty() {
         return Arc::clone(second);
     }
+    merged(first, second, |left, right| {
+        if Arc::ptr_eq(left, right) {
+            Ordering::Equal
+        } else {
+            left.cmp(right)
+        }
+    })
+    .into()
+}
+
+/// Everything two sorted, deduplicated lists hold, sorted and deduplicated.
+fn merged<T: Clone>(first: &[T], second: &[T], compare: impl Fn(&T, &T) -> Ordering) -> Vec<T> {
+    debug_assert!(
+        [first, second].iter().all(|list| list
+            .windows(2)
+            .all(|pair| compare(&pair[0], &pair[1]).is_lt())),
+        "a list to merge is unsorted or holds an entry twice"
+    );
     let mut merged = Vec::with_capacity(first.len() + second.len());
     let (mut left, mut right) = (first.iter().peekable(), second.iter().peekable());
-    while let (Some(left_key), Some(right_key)) = (left.peek(), right.peek()) {
-        let ordering = if Arc::ptr_eq(left_key, right_key) {
-            std::cmp::Ordering::Equal
-        } else {
-            left_key.cmp(right_key)
-        };
-        match ordering {
-            std::cmp::Ordering::Less => merged.extend(left.next().cloned()),
-            std::cmp::Ordering::Greater => merged.extend(right.next().cloned()),
-            std::cmp::Ordering::Equal => {
+    while let (Some(next_left), Some(next_right)) = (left.peek(), right.peek()) {
+        match compare(next_left, next_right) {
+            Ordering::Less => merged.extend(left.next().cloned()),
+            Ordering::Greater => merged.extend(right.next().cloned()),
+            Ordering::Equal => {
                 merged.extend(left.next().cloned());
                 right.next();
             }
@@ -7334,7 +7429,7 @@ fn merged_keys(first: &Arc<[Arc<str>]>, second: &Arc<[Arc<str>]>) -> Arc<[Arc<st
     }
     merged.extend(left.cloned());
     merged.extend(right.cloned());
-    merged.into()
+    merged
 }
 
 /// Keep the object leaves `keep` accepts, with the nodes built for them.

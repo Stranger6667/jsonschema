@@ -120,6 +120,7 @@
 #### Canonicalization
 
 - `CanonicalSchema#satisfiability` answering `:example_not_found` instead of `:no` for a `$ref` to a recursive definition beside a `type` that the definition does not accept.
+- `CanonicalSchema#satisfiability` answering `:example_not_found` instead of `:yes` for some arrays with both `uniqueItems` and `contains`.
 - Stack overflow in `CanonicalSchema#intersect`, `#union`, `#subtract` and `#negate` for some recursive schemas.
 - Stack overflow in `JSONSchema.canonicalize` for `unevaluatedProperties` or `unevaluatedItems` beside a long chain of `$ref`s.
 - `JSONSchema.canonicalize` keeping the keywords of a schema that accepts no value because its root and a definition require each other.

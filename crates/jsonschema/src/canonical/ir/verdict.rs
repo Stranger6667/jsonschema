@@ -12,7 +12,7 @@ pub(crate) enum Verdict {
 /// required keyword passes the value and an excluded one rejects it; a value set has no keywords of
 /// its own, so intersection can express only that reading. Union keeps such a keyword undecided
 /// instead, because dropping a branch as covered on a guess loses values a checker would have kept.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum UncheckableKeyword {
     Skipped,
     Undecided,
@@ -21,7 +21,7 @@ pub(crate) enum UncheckableKeyword {
 /// Whether a verdict speaks for a number both with and without a fraction, or only as it is
 /// written. Draft 4 types `1` as an integer and `1.0` as a number though the two are equal, so a
 /// schema can accept one and reject the other.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum NumberForm {
     Both,
     AsWritten,

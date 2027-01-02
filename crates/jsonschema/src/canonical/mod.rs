@@ -219,10 +219,12 @@ mod keywords;
 pub(crate) mod negate;
 pub(crate) mod options;
 pub(crate) mod parse;
+mod recent_results;
 pub(crate) mod ref_merge;
 mod refutation;
 pub(crate) mod rename;
 pub(crate) mod schema;
+mod value_checks;
 pub(crate) mod view;
 
 pub use always_valid::AlwaysValid;

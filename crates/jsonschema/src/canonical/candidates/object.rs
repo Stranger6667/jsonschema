@@ -426,7 +426,7 @@ fn each_outside(
     walk: &Walk<'_, '_>,
     visit: &mut Visit<'_>,
 ) -> ControlFlow<()> {
-    if walk.is_out_of_nodes() {
+    if walk.ran_out() {
         return ControlFlow::Continue(());
     }
     let ctx = walk.ctx();
