@@ -2,7 +2,6 @@
 use std::{
     cell::{Cell, RefCell},
     ops::ControlFlow,
-    ptr,
 };
 
 use ahash::AHashMap;
@@ -71,7 +70,7 @@ pub(crate) fn search<'a>(
             IN_PLACE_STEPS,
             keys,
             budget,
-            &FirstInstances::default(),
+            &FoundInstances::default(),
             ctx,
             visit,
         )
@@ -79,9 +78,23 @@ pub(crate) fn search<'a>(
     .unwrap_or(ControlFlow::Continue(()))
 }
 
-/// The first instance built for a schema at a depth, by the address of the schema: a schema that
-/// holds itself under several keys is asked for one at every key of every level.
-type FirstInstances = RefCell<AHashMap<(*const Schema, u32), Option<Value>>>;
+/// The instances one search built for the questions it asks again: a schema that holds itself under
+/// several keys is asked for one at every key of every level.
+#[derive(Default)]
+struct FoundInstances {
+    /// The first instance built for a schema, by the depth left.
+    first: RefCell<AHashMap<(Schema, u32), Option<Value>>>,
+    /// An instance of a key's schema that a rule turns down, by the depth left.
+    failing: RefCell<AHashMap<FailingValue, Option<Value>>>,
+}
+
+/// A question for a value that `key_schema` takes and `rule` turns down.
+#[derive(PartialEq, Eq, Hash)]
+struct FailingValue {
+    key_schema: Option<Schema>,
+    rule: Schema,
+    depth: u32,
+}
 
 /// Which keys a candidate object holds.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -100,7 +113,7 @@ fn search_on_one_value<'a>(
     in_place: u32,
     keys: Keys,
     budget: &Cell<u32>,
-    first: &FirstInstances,
+    found: &FoundInstances,
     ctx: &CanonicalizationContext,
     visit: &mut Visit<'_>,
 ) -> ControlFlow<()> {
@@ -114,7 +127,7 @@ fn search_on_one_value<'a>(
         in_place,
         keys,
         budget,
-        first,
+        found,
         ctx,
     };
     match node.kind() {
@@ -156,7 +169,7 @@ pub(super) struct Walk<'a, 'c> {
     in_place: u32,
     keys: Keys,
     budget: &'c Cell<u32>,
-    first: &'c FirstInstances,
+    found: &'c FoundInstances,
     ctx: &'c CanonicalizationContext,
 }
 
@@ -174,7 +187,7 @@ impl<'a> Walk<'a, '_> {
             in_place,
             self.keys,
             self.budget,
-            self.first,
+            self.found,
             self.ctx,
             visit,
         )
@@ -219,7 +232,7 @@ impl<'a> Walk<'a, '_> {
             IN_PLACE_STEPS,
             self.keys,
             self.budget,
-            self.first,
+            self.found,
             self.ctx,
             visit,
         )
@@ -236,9 +249,7 @@ impl<'a> Walk<'a, '_> {
             IN_PLACE_STEPS,
             self.keys,
             self.budget,
-            // The schema lives no longer than this call, and neither may what is remembered by its
-            // address.
-            &FirstInstances::default(),
+            self.found,
             self.ctx,
             visit,
         )
@@ -247,17 +258,49 @@ impl<'a> Walk<'a, '_> {
     /// The first instance worth trying against `schema`, one level down. Only that one is built, so
     /// a wide schema leaves the walk's node count to the schemas after it.
     pub(super) fn first(&self, schema: &'a Schema) -> Option<Value> {
-        let asked = (ptr::from_ref(schema), self.depth);
-        if let Some(found) = self.first.borrow().get(&asked) {
+        let asked = (schema.clone(), self.depth);
+        if let Some(found) = self.found.first.borrow().get(&asked) {
             return found.clone();
         }
         let mut found = None;
         let _ = self.each(schema, &mut keep_first(&mut found));
-        // A walk out of nodes built nothing it would have built with more of them.
-        if found.is_some() || self.budget.get() > 0 {
-            self.first.borrow_mut().insert(asked, found.clone());
+        if self.is_settled(found.as_ref()) {
+            self.found.first.borrow_mut().insert(asked, found.clone());
         }
         found
+    }
+
+    /// The value `build` finds for `key_schema` taking it and `rule` turning it down, built once
+    /// per search.
+    pub(super) fn failing_value(
+        &self,
+        key_schema: Option<&Schema>,
+        rule: &Schema,
+        build: impl FnOnce() -> Option<Value>,
+    ) -> Option<Value> {
+        let asked = FailingValue {
+            key_schema: key_schema.cloned(),
+            rule: rule.clone(),
+            depth: self.depth,
+        };
+        if let Some(found) = self.found.failing.borrow().get(&asked) {
+            return found.clone();
+        }
+        let found = build();
+        if self.is_settled(found.as_ref()) {
+            self.found.failing.borrow_mut().insert(asked, found.clone());
+        }
+        found
+    }
+
+    /// Whether asking again would build the same. A walk out of nodes built nothing it would have
+    /// built with more of them.
+    fn is_settled(&self, found: Option<&Value>) -> bool {
+        found.is_some() || !self.is_out_of_nodes()
+    }
+
+    pub(super) fn is_out_of_nodes(&self) -> bool {
+        self.budget.get() == 0
     }
 
     pub(super) fn ctx(&self) -> &CanonicalizationContext {

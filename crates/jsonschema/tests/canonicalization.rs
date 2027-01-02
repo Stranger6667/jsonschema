@@ -11056,6 +11056,38 @@ fn satisfiability_reads_a_definition_once_per_required_key(
     assert_eq!(document.satisfiability(), expected);
 }
 
+// Every level asks for a value its `not` takes, and the differences built to find one ask for the
+// same values again.
+#[test]
+fn satisfiability_builds_a_value_outside_a_definition_once() {
+    const LEVELS: usize = 20;
+    let reference = |name: &str, level: usize| json!({"$ref": format!("#/$defs/{name}{level}")});
+    let mut definitions = Map::new();
+    for level in 0..LEVELS {
+        let next = reference("Object", level + 1);
+        definitions.insert(
+            format!("Object{level}"),
+            json!({"additionalProperties": next, "not": {"type": "object", "allOf": [next]}}),
+        );
+        definitions.insert(
+            format!("Rest{level}"),
+            json!({
+                "allOf": [reference("Rest", level + 1), reference("Object", level)],
+                "required": ["id"]
+            }),
+        );
+    }
+    for name in ["Object", "Rest"] {
+        definitions.insert(
+            format!("{name}{LEVELS}"),
+            json!({"type": "integer", "minimum": 1}),
+        );
+    }
+    let canonical = canonicalize(&json!({"$defs": definitions, "$ref": "#/$defs/Rest0"}))
+        .expect("canonicalizes");
+    assert_eq!(canonical.satisfiability(), Satisfiability::Yes);
+}
+
 // Refuting a value scans the receiver for pointers this run cannot read, and a choice holds its
 // branches where no other node does.
 #[test]

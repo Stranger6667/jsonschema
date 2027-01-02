@@ -407,14 +407,14 @@ mod tests {
         )
         .resolving(Arc::new(definitions), BTreeSet::new());
         let budget = Cell::new(super::super::NODES);
-        let first = super::super::FirstInstances::default();
+        let found = super::super::FoundInstances::default();
         let walk = Walk {
             target: &|uri| ctx.definition(uri),
             depth: super::super::DEPTH,
             in_place: super::super::IN_PLACE_STEPS,
             keys: super::super::Keys::Required,
             budget: &budget,
-            first: &first,
+            found: &found,
             ctx: &ctx,
         };
         assert_eq!(rejects_type(&node, value, &walk), expected);
