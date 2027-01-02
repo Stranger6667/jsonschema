@@ -629,7 +629,7 @@ impl<F: Json> SchemaNodeInner<F> {
         }
     }
 
-    /// Whether a target on no cycle keeps its result through [`ValidationContext::start_memo_scope`].
+    /// Whether a target on no cycle keeps its result through [`MemoScope`].
     /// Under the cycle guard only scalars need that, and every target keeps results for containers.
     #[allow(clippy::inline_always)]
     #[inline(always)]
@@ -674,11 +674,17 @@ impl<F: Json> SchemaNodeInner<F> {
     /// `nothing` tells whether the target reported nothing.
     #[allow(clippy::inline_always)]
     #[inline(always)]
-    fn end_report(&self, report: Report, nothing: bool, ctx: &mut ValidationContext) {
+    fn end_report(
+        &self,
+        report: Report,
+        nothing: bool,
+        instance: &F::Node<'_>,
+        ctx: &mut ValidationContext,
+    ) {
         if let Some(key) = report.scope.key.filter(|_| nothing) {
             ctx.record_nothing_reported(self.address(), key, report.visits);
         }
-        ctx.end_memo_scope(report.scope);
+        ctx.end_memo_scope::<F>(report.scope, instance);
     }
 
     /// Whether a parent that checks the target's keywords along with its own skips no kept result.
@@ -693,9 +699,19 @@ impl<F: Json> SchemaNodeInner<F> {
     /// one instance, so its results do not depend on where it is entered from.
     #[inline(never)]
     fn is_valid_for_run(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
-        let scope = ctx.start_memo_scope::<F>(instance);
+        let container = MemoKey::container::<F>(instance);
+        if container.is_some() {
+            self.is_valid_kept_under(container, instance, ctx)
+        } else {
+            self.scalar_is_valid_for_run(instance, ctx)
+        }
+    }
+
+    #[inline(never)]
+    fn scalar_is_valid_for_run(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
+        let scope = ctx.start_scalar_scope::<F>(instance);
         let result = self.is_valid_kept_under(scope.key, instance, ctx);
-        ctx.end_memo_scope(scope);
+        ctx.end_memo_scope::<F>(scope, instance);
         result
     }
 
@@ -723,10 +739,24 @@ impl<F: Json> SchemaNodeInner<F> {
         instance: &F::Node<'_>,
         ctx: &mut ValidationContext,
     ) -> Option<Report> {
-        let scope = ctx.start_memo_scope::<F>(instance);
+        let scope = MemoScope::container::<F>(instance);
+        if scope.key.is_some() {
+            self.start_report_under(scope, ctx)
+        } else {
+            self.start_scalar_report_for_run(instance, ctx)
+        }
+    }
+
+    #[inline(never)]
+    fn start_scalar_report_for_run(
+        &self,
+        instance: &F::Node<'_>,
+        ctx: &mut ValidationContext,
+    ) -> Option<Report> {
+        let scope = ctx.start_scalar_scope::<F>(instance);
         let report = self.start_report_under(scope, ctx);
         if report.is_none() {
-            ctx.end_memo_scope(scope);
+            ctx.end_memo_scope::<F>(scope, instance);
         }
         report
     }
@@ -771,7 +801,7 @@ impl<F: Json> SchemaNodeInner<F> {
         };
         let Some(interrupted) = ctx.start_cycle_walk(identity) else {
             ctx.count_ref_visit();
-            ctx.revisit_cycle();
+            ctx.revisit_cycle::<F>(instance);
             return self.kept_is_valid(guarded, instance, ctx);
         };
         let visit = ctx.start_ref_visit();
@@ -779,10 +809,12 @@ impl<F: Json> SchemaNodeInner<F> {
         let node_id = self.unentered_key(guarded);
         let (result, computed) = if let Some(cached) = ctx.get_cached_result(node_id, key) {
             (cached, false)
+        } else if ctx.resume_scalar_walk::<F>(instance) {
+            (self.kept_is_valid(guarded, instance, ctx), true)
         } else {
             (self.validators.is_valid(instance, ctx), true)
         };
-        ctx.end_cycle_walk(interrupted, instance.container_identity());
+        ctx.end_cycle_walk(interrupted);
         ctx.cache_result(node_id, key.filter(|_| computed), result, visit);
         result
     }
@@ -838,10 +870,20 @@ impl<F: Json> SchemaNodeInner<F> {
             return report(ctx).0;
         };
         let visits = ctx.count_ref_visit();
-        let Some(interrupted) = ctx.start_cycle_walk(identity) else {
-            ctx.revisit_cycle();
-            return self.report_through_walk(guarded, instance, ctx, report);
+        let started = ctx.start_cycle_walk(identity);
+        let keeps_results = if started.is_some() {
+            ctx.resume_scalar_walk::<F>(instance)
+        } else {
+            ctx.revisit_cycle::<F>(instance);
+            true
         };
+        if keeps_results {
+            let result = self.report_through_walk(guarded, instance, ctx, report);
+            if let Some(interrupted) = started {
+                ctx.end_cycle_walk(interrupted);
+            }
+            return result;
+        }
         let key = Self::walk_key(instance, ctx);
         let node_id = self.unentered_key(guarded);
         let result = if key.is_some_and(|key| ctx.reports_nothing(node_id, key)) {
@@ -853,7 +895,9 @@ impl<F: Json> SchemaNodeInner<F> {
             }
             result
         };
-        ctx.end_cycle_walk(interrupted, instance.container_identity());
+        if let Some(interrupted) = started {
+            ctx.end_cycle_walk(interrupted);
+        }
         result
     }
 
@@ -935,7 +979,7 @@ fn validate_target<'i, F: Json>(
         return Ok(());
     };
     let result = node.validate(instance, location, tracker, ctx);
-    node.inner.end_report(report, result.is_ok(), ctx);
+    node.inner.end_report(report, result.is_ok(), instance, ctx);
     result
 }
 
@@ -964,7 +1008,7 @@ fn collect_target_errors<'i, F: Json>(
     let reported = errors.len();
     node.collect_errors(instance, location, tracker, ctx, errors);
     let nothing = errors.len() == reported;
-    node.inner.end_report(report, nothing, ctx);
+    node.inner.end_report(report, nothing, instance, ctx);
 }
 
 #[inline(never)]
@@ -1210,7 +1254,7 @@ impl<F: Json> Validate<F> for PendingSchemaNode<F> {
                     ctx,
                 );
                 if let Some(interrupted) = interrupted {
-                    ctx.end_cycle_walk(interrupted, instance.container_identity());
+                    ctx.end_cycle_walk(interrupted);
                 }
                 result
             })

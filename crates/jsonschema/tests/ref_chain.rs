@@ -594,23 +594,82 @@ fn loops_leading_to_loops() -> Value {
     json!({"$defs": definitions, "$ref": "#/$defs/D0"})
 }
 
-#[test_case(&definitions_for_a_value_and_its_member(), Mode::IsValid; "value and member is_valid")]
-#[test_case(&definitions_for_a_value_and_its_member(), Mode::Validate; "value and member validate")]
-#[test_case(&definitions_for_a_value_and_its_member(), Mode::IterErrors; "value and member iter_errors")]
-#[test_case(&loops_beside_a_self_reference(), Mode::IsValid; "self reference is_valid")]
-#[test_case(&loops_beside_a_self_reference(), Mode::Validate; "self reference validate")]
-#[test_case(&loops_beside_a_self_reference(), Mode::IterErrors; "self reference iter_errors")]
-#[test_case(&loops_leading_to_loops(), Mode::IsValid; "loops is_valid")]
-#[test_case(&loops_leading_to_loops(), Mode::Validate; "loops validate")]
-#[test_case(&loops_leading_to_loops(), Mode::IterErrors; "loops iter_errors")]
-fn definitions_reached_again_on_an_instance_take_few_walks(schema: &Value, mode: Mode) {
-    let validator = counted_validator(schema, WALK_BUDGET);
-    let instance = nested(8, json!({}));
-    match mode {
-        Mode::IsValid => assert!(validator.is_valid(&instance)),
-        Mode::Validate => assert!(validator.validate(&instance).is_ok()),
-        Mode::IterErrors => assert!(validator.iter_errors(&instance).next().is_none()),
+// Every definition applies the next one to the value and its members. With `loops`, it is also on
+// a loop with a definition of its own.
+fn definitions_for_a_value_and_its_members(loops: bool) -> Value {
+    let mut definitions = Map::new();
+    for idx in 0..TREE_DEPTH {
+        let level = json!({"$ref": format!("#/$defs/D{idx}")});
+        let next = json!({"$ref": format!("#/$defs/D{}", idx + 1)});
+        let back = json!({"$ref": format!("#/$defs/Back{idx}")});
+        let applied = if loops {
+            json!([{"counted": true}, back, next])
+        } else {
+            json!([{"counted": true}, next])
+        };
+        definitions.insert(
+            format!("D{idx}"),
+            json!({"allOf": applied, "additionalProperties": next}),
+        );
+        definitions.insert(format!("Back{idx}"), json!({"allOf": [level]}));
     }
+    definitions.insert(
+        format!("D{TREE_DEPTH}"),
+        json!({"not": {"const": "rejected"}}),
+    );
+    json!({"$defs": definitions, "$ref": "#/$defs/D0"})
+}
+
+#[test_case(&definitions_for_a_value_and_its_member(), &json!({}), WALK_BUDGET; "value and member")]
+#[test_case(&loops_beside_a_self_reference(), &json!({}), WALK_BUDGET; "self reference")]
+#[test_case(&loops_leading_to_loops(), &json!({}), WALK_BUDGET; "loops")]
+#[test_case(&definitions_for_a_value_and_its_members(false), &json!("value"), WALK_BUDGET; "members down to a string")]
+#[test_case(&definitions_for_a_value_and_its_members(true), &json!("value"), 6 * WALK_BUDGET; "loops down to a string")]
+#[test_case(&definitions_for_a_value_and_its_members(true), &json!(1), 6 * WALK_BUDGET; "loops down to a number")]
+fn definitions_reached_again_on_an_instance_take_few_walks(
+    schema: &Value,
+    innermost: &Value,
+    budget: usize,
+) {
+    let instance = nested(8, innermost.clone());
+    let validator = || counted_validator(schema, budget);
+    assert!(validator().is_valid(&instance));
+    assert_eq!(first_error(&validator(), &instance), Ok(()));
+    assert_eq!(errors(&validator(), &instance), Vec::<String>::new());
+}
+
+// Every name is checked at one address, and the first two leave it with kept results.
+#[test]
+fn a_property_name_does_not_take_the_result_of_another() {
+    let mut schema = definitions_for_a_value_and_its_members(true);
+    schema["propertyNames"] = json!({"$ref": "#/$defs/D0"});
+    let validator = counted_validator(&schema, usize::MAX);
+    let instance = json!({"a": 1, "b": 1, "c": 1, "d": 1, "rejected": 1});
+    assert!(!validator.is_valid(&instance));
+    assert!(validator.validate(&instance).is_err());
+}
+
+// Three walks on every item: the results of the second one are kept, and there are more of them, and
+// more text, than a run holds on to.
+#[test]
+fn answers_hold_once_kept_results_are_dropped() {
+    let mut schema = definitions_for_a_value_and_its_members(true);
+    let walk = |idx: usize| json!({"$ref": format!("#/$defs/D{idx}")});
+    schema["items"] = json!({"allOf": [walk(0), walk(1), walk(2)]});
+    let schema = json!({"$defs": schema["$defs"], "items": schema["items"]});
+    let validator = counted_validator(&schema, usize::MAX);
+    let mut items: Vec<Value> = (0..1_000).map(Value::from).collect();
+    items.extend(["a", "b"].map(|text| json!(text.repeat(1 << 22))));
+    items.push(json!("last"));
+    assert!(validator.is_valid(&json!(items)));
+    assert!(validator.validate(&json!(items)).is_ok());
+    items.push(json!("rejected"));
+    assert!(!validator.is_valid(&json!(items)));
+    let error = validator
+        .validate(&json!(items))
+        .expect_err("the last item is rejected")
+        .to_owned();
+    assert_eq!(error.instance_path().as_str(), "/1003");
 }
 
 // Each level reaches the next two `$ref`s through `not`, which takes a single subschema.

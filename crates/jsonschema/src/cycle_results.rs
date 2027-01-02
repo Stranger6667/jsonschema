@@ -7,7 +7,7 @@ use std::{collections::hash_map::Entry, hash::Hash, sync::Arc};
 
 use crate::hash::AHashMap;
 
-use crate::NodeIdentity;
+use crate::{validator::MemoKey, NodeIdentity};
 
 /// Visits to targets on cycles, on one instance, before the instance's walk keeps their results.
 /// Few schemas come back to an instance more often, and keeping costs more than a visit.
@@ -73,27 +73,64 @@ impl CycleWalk {
     }
 }
 
+/// Results kept for scalars whose walk ended after which they are all dropped.
+const SCALAR_RESULTS_CAPACITY: usize = 1 << 16;
+
 /// The results of every instance whose [`CycleWalk`] keeps them.
 #[derive(Default)]
 pub(crate) struct KeptCycleResults {
     /// Of the instances being walked, innermost last.
     running: Vec<CycleResults>,
     /// Of containers whose walk ended.
-    ended: AHashMap<NodeIdentity, CycleResults>,
+    containers: AHashMap<NodeIdentity, CycleResults>,
+    /// Of scalars whose walk ended, by the number of each.
+    scalars: AHashMap<u64, CycleResults>,
+    /// How many results `scalars` holds.
+    held_for_scalars: usize,
 }
 
 impl KeptCycleResults {
-    /// Starts the results of `instance`, or takes up those its last walk left.
-    pub(crate) fn start(&mut self, instance: NodeIdentity) {
-        let results = self.ended.remove(&instance).unwrap_or_default();
+    /// Starts the results of an instance, or takes up those its last walk left. Without a `key`
+    /// they end with the walk.
+    pub(crate) fn start(&mut self, key: Option<MemoKey>) {
+        let mut results = match key {
+            Some(MemoKey::Container(identity)) => {
+                self.containers.remove(&identity).unwrap_or_default()
+            }
+            Some(MemoKey::Scalar(number)) => self.scalars.remove(&number).unwrap_or_default(),
+            None => CycleResults::default(),
+        };
+        if let Some(MemoKey::Scalar(_)) = key {
+            self.held_for_scalars -= results.len();
+        }
+        results.key = key;
         self.running.push(results);
     }
 
-    /// `container` identifies the instance if it keeps its identity for the whole run.
-    pub(crate) fn end(&mut self, container: Option<NodeIdentity>) {
+    /// Starts the results of a scalar if its last walk left any.
+    pub(crate) fn resume_scalar(&mut self, number: u64) -> bool {
+        let has_results = self.scalars.contains_key(&number);
+        if has_results {
+            self.start(Some(MemoKey::Scalar(number)));
+        }
+        has_results
+    }
+
+    pub(crate) fn end(&mut self) {
         let results = self.running.pop().expect("the walk keeps its results");
-        if let Some(container) = container {
-            self.ended.insert(container, results);
+        match results.key {
+            Some(MemoKey::Container(identity)) => {
+                self.containers.insert(identity, results);
+            }
+            Some(MemoKey::Scalar(number)) => {
+                if self.held_for_scalars >= SCALAR_RESULTS_CAPACITY {
+                    self.scalars.clear();
+                    self.held_for_scalars = 0;
+                }
+                self.held_for_scalars += results.len();
+                self.scalars.insert(number, results);
+            }
+            None => {}
         }
     }
 
@@ -105,6 +142,8 @@ impl KeptCycleResults {
 /// The results of targets on one instance.
 #[derive(Default)]
 pub(crate) struct CycleResults {
+    /// What later walks find the results under, if they outlive this one.
+    key: Option<MemoKey>,
     /// The cycles validation is on, innermost last. Several only where the ones before the last
     /// lead to it, or no target has a [`CycleTarget::cycle`].
     entered: Vec<EnteredCycle>,
@@ -247,6 +286,13 @@ enum TargetRun {
 }
 
 impl CycleResults {
+    /// How many results these are, counting those [`InvertingResults`] compares by target.
+    fn len(&self) -> usize {
+        self.positive.assumed.results.len()
+            + self.inverting.compared.len()
+            + self.inverting.exact.len()
+    }
+
     /// The kept `outcome` of `target` on `instance` under `guard`. Without one the target has to
     /// run and give [`Self::keep`] its result. `marking` lists the keywords collecting evaluated
     /// members, with their instances.

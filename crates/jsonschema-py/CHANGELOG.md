@@ -23,6 +23,7 @@
 - `evaluate` up to 17x faster, with less memory, for `contains` that rejects most items and for `if` that rejects the instance.
 - First `is_valid` call for `allOf` in time proportional to the number of properties its branches declare instead of the square of that number.
 - `uniqueItems` in time proportional to the number of items instead of its square for numbers that round to the same double.
+- Validation up to 10x faster for recursive schemas where many definitions check the same string or number.
 - `multipleOf` with a fractional divisor up to 70x faster.
 - `const`, `enum` and numeric bounds with fractions up to 10x faster.
 - `iter_errors` up to 8% faster when it reports many errors.

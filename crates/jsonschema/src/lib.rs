@@ -5216,20 +5216,41 @@ pub mod __private {
                 return Some((MemoKey::Container(identity), false));
             }
             let identity = instance.identity()?;
-            Some(with_memo(|memo| {
-                memo.scalar_scopes
-                    .get_or_insert_with(ScalarScopes::default)
-                    .start(identity)
-            }))
+            let running = with_memo(|memo| {
+                let scopes = memo.scalar_scopes.get_or_insert_with(ScalarScopes::default);
+                match scopes.running(identity) {
+                    Some(key) => Ok(key),
+                    None => Err(scopes.kept(identity).cloned()),
+                }
+            });
+            match running {
+                Ok(key) => Some((key, false)),
+                Err(scalar) => {
+                    let number = scalar.and_then(|scalar| scalar.number_of::<F>(instance));
+                    let key = with_memo(|memo| {
+                        memo.scalar_scopes
+                            .get_or_insert_with(ScalarScopes::default)
+                            .start(identity, number)
+                    });
+                    Some((key, true))
+                }
+            }
         }
 
         #[inline]
-        fn end_scalar_scope() {
-            with_memo(|memo| {
-                if let Some(scopes) = &mut memo.scalar_scopes {
-                    scopes.end();
-                }
+        fn end_scalar_scope<F: Json>(instance: &F::Node<'_>) {
+            let ended = with_memo(|memo| {
+                let scopes = memo.scalar_scopes.as_mut()?;
+                scopes.end().filter(|&scalar| scopes.comes_back(scalar))
             });
+            if let Some(scalar) = ended {
+                let value = instance.to_value().into_owned();
+                with_memo(|memo| {
+                    if let Some(scopes) = &mut memo.scalar_scopes {
+                        scopes.keep(scalar, value.clone());
+                    }
+                });
+            }
         }
 
         /// Drops the results [`key_evaluated`] and [`item_evaluated`] kept in the previous run on
@@ -5354,13 +5375,15 @@ pub mod __private {
             let Some((key, opened)) = memo_key::<F>(&instance) else {
                 return target(instance);
             };
+            let scalar = opened.then(|| instance.clone());
             let valid = kept(
                 |memo| &mut memo.results,
                 (target as usize, key),
+                key,
                 || target(instance),
             );
-            if opened {
-                end_scalar_scope();
+            if let Some(scalar) = scalar {
+                end_scalar_scope::<F>(&scalar);
             }
             valid
         }
@@ -5379,13 +5402,15 @@ pub mod __private {
             let Some((key, opened)) = memo_key::<F>(&instance) else {
                 return target(instance);
             };
+            let scalar = opened.then(|| instance.clone());
             let valid = kept(
                 |memo| &mut memo.scoped_results,
                 (target as usize, scope(), key),
+                key,
                 || target(instance),
             );
-            if opened {
-                end_scalar_scope();
+            if let Some(scalar) = scalar {
+                end_scalar_scope::<F>(&scalar);
             }
             valid
         }
@@ -5420,6 +5445,7 @@ pub mod __private {
         fn kept<K: Copy + Hash + Eq>(
             results: impl Fn(&mut Memo) -> &mut Results<K>,
             key: K,
+            instance: MemoKey,
             compute: impl FnOnce() -> bool,
         ) -> bool {
             let (found, _call) = look_up(|memo| results(memo).as_ref()?.get(&key).copied());
@@ -5434,6 +5460,10 @@ pub mod __private {
                     results(memo)
                         .get_or_insert_with(AHashMap::new)
                         .insert(key, valid);
+                    if let (MemoKey::Scalar(_), Some(scopes)) = (instance, &mut memo.scalar_scopes)
+                    {
+                        scopes.record_result();
+                    }
                 });
             }
             valid
