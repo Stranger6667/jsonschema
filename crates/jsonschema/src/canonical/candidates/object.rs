@@ -352,10 +352,14 @@ fn violating_entry<'a>(
                 key_schema.map_or(Some(Value::Null), |schema| walk.first(schema))
             }
             ObjectViolation::UndeclaredValueFails { additional, .. } => {
-                failing_value(key_schema, additional, walk)
+                walk.failing_value(key_schema, additional, || {
+                    failing_value(key_schema, additional, walk)
+                })
             }
             ObjectViolation::PatternValueFails { schema, .. } => {
-                failing_value(key_schema, schema, walk)
+                walk.failing_value(key_schema, schema, || {
+                    failing_value(key_schema, schema, walk)
+                })
             }
         }
     };
@@ -422,6 +426,9 @@ fn each_outside(
     walk: &Walk<'_, '_>,
     visit: &mut Visit<'_>,
 ) -> ControlFlow<()> {
+    if walk.is_out_of_nodes() {
+        return ControlFlow::Continue(());
+    }
     let ctx = walk.ctx();
     // Negated against the targets the run reads: a pointer kept under `not` builds no candidate of
     // its own.
@@ -484,21 +491,21 @@ mod tests {
             ..ObjectLeaf::default()
         };
         let budget = Cell::new(super::super::NODES);
-        let first = super::super::FirstInstances::default();
+        let found = super::super::FoundInstances::default();
         let walk = Walk {
             target: &|_| None,
             depth: super::super::DEPTH,
             in_place: super::super::IN_PLACE_STEPS,
             keys: super::super::Keys::Required,
             budget: &budget,
-            first: &first,
+            found: &found,
             ctx: &ctx,
         };
-        let mut found = Vec::new();
+        let mut offered = Vec::new();
         let _ = object(&leaf, &walk, &mut |value| {
-            found.push(value);
+            offered.push(value);
             ControlFlow::Continue(())
         });
-        assert_eq!(found, expected);
+        assert_eq!(offered, expected);
     }
 }
