@@ -152,8 +152,11 @@ pub(crate) struct CanonicalizationContext {
     /// `None` caches a pattern no lengths are derived for.
     pattern_lengths: RefCell<AHashMap<Arc<str>, Option<SearchLengths>>>,
     /// Whether every string the first pattern finds a match in the second one finds one in too,
-    /// `false` where undecided.
+    /// `false` where undecided. Asked for far more often than [`Self::pattern_strings`], whose key
+    /// allocates.
     pattern_inclusions: RefCell<AHashMap<PatternPair, bool>>,
+    /// The result of each search for a string that some patterns match and others do not.
+    pattern_strings: RefCell<AHashMap<PatternSets, StringSearch>>,
     /// An `allOf` over unions takes the product of their branches, which reaches the same pair
     /// of nodes many times.
     intersections: RefCell<Intersections>,
@@ -272,6 +275,7 @@ impl CanonicalizationContext {
             shared_regexes: None,
             pattern_lengths: RefCell::new(AHashMap::new()),
             pattern_inclusions: RefCell::new(AHashMap::new()),
+            pattern_strings: RefCell::new(AHashMap::new()),
             intersections: RefCell::default(),
             unfinished: RefCell::new(AHashSet::new()),
             one_of_unions: RefCell::new(AHashMap::new()),
@@ -906,18 +910,31 @@ impl CanonicalizationContext {
         if let Some(cached) = self.pattern_inclusions.borrow().get(&key) {
             return *cached;
         }
-        let within = self.pattern_string(&[narrow], &[wide]) == StringSearch::NoString;
+        let within = self.search_pattern_string(&[narrow], &[wide]) == StringSearch::NoString;
         self.pattern_inclusions.borrow_mut().insert(key, within);
         within
     }
 
     /// A shortest string every pattern of `matching` finds a match in and no pattern of `failing`
-    /// does, read in the syntax this run's engine reads.
+    /// does, read in the syntax this run's engine reads. Searched for once per run and cached.
     pub(crate) fn pattern_string(
         &self,
         matching: &[&Arc<str>],
         failing: &[&Arc<str>],
     ) -> StringSearch {
+        let key = PatternSets {
+            matching: matching.iter().copied().cloned().collect(),
+            failing: failing.iter().copied().cloned().collect(),
+        };
+        if let Some(cached) = self.pattern_strings.borrow().get(&key) {
+            return cached.clone();
+        }
+        let found = self.search_pattern_string(matching, failing);
+        self.pattern_strings.borrow_mut().insert(key, found.clone());
+        found
+    }
+
+    fn search_pattern_string(&self, matching: &[&Arc<str>], failing: &[&Arc<str>]) -> StringSearch {
         let translate = |patterns: &[&Arc<str>]| {
             patterns
                 .iter()
@@ -1017,6 +1034,13 @@ impl CanonicalizationContext {
 struct PatternPair {
     narrow: Arc<str>,
     wide: Arc<str>,
+}
+
+/// The patterns a string is to match and those it is not to.
+#[derive(PartialEq, Eq, Hash)]
+struct PatternSets {
+    matching: Vec<Arc<str>>,
+    failing: Vec<Arc<str>>,
 }
 
 /// An assumption in force. Dropping it releases the assumption and what was remembered under it, on
