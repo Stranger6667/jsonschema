@@ -3,21 +3,17 @@ use std::{hash::Hash, mem};
 
 use ahash::AHashMap;
 
-/// How much the results remembered since the last turnover may hold, in the schemas, keys and values
-/// they keep. An `allOf` over many branches takes one intersection per branch, each holding all
-/// properties so far, so the number of results alone does not tell how much memory they need.
-const CAPACITY: usize = 1 << 21;
-
-/// Results computed lately. Once `recent` holds [`CAPACITY`] it becomes `older`, and the results
-/// of `older` nobody asked about since are forgotten.
-pub(super) struct RecentResults<K, V> {
+/// Results computed lately. Once `recent` holds more than `CAPACITY` it becomes `older`, and the
+/// results of `older` nobody asked about since are forgotten. Whoever keeps the results says what
+/// each one counts for.
+pub(super) struct RecentResults<K, V, const CAPACITY: usize> {
     recent: AHashMap<K, V>,
     older: AHashMap<K, V>,
     /// What `recent` holds.
     held: usize,
 }
 
-impl<K, V> Default for RecentResults<K, V> {
+impl<K, V, const CAPACITY: usize> Default for RecentResults<K, V, CAPACITY> {
     fn default() -> Self {
         Self {
             recent: AHashMap::new(),
@@ -27,8 +23,8 @@ impl<K, V> Default for RecentResults<K, V> {
     }
 }
 
-impl<K: Eq + Hash, V: Clone> RecentResults<K, V> {
-    /// `size` counts a result the way [`CAPACITY`] does.
+impl<K: Eq + Hash, V: Clone, const CAPACITY: usize> RecentResults<K, V, CAPACITY> {
+    /// `size` counts a result the way `CAPACITY` does.
     pub(super) fn recall(&mut self, key: K, size: impl FnOnce(&K, &V) -> usize) -> Option<V> {
         if let Some(known) = self.recent.get(&key) {
             return Some(known.clone());

@@ -13,7 +13,14 @@ use crate::canonical::{
     recent_results::RecentResults,
 };
 
-/// What remembering a check costs beside its schema and value.
+/// How many checks are marked as asked before the older marks are forgotten.
+const MARKS_CAPACITY: usize = 1 << 14;
+
+/// How much the verdicts remembered since the last turnover may hold, in the entries of their
+/// schemas and values.
+const VERDICTS_CAPACITY: usize = 1 << 18;
+
+/// What remembering a verdict costs beside its schema and value.
 const CHECK_OVERHEAD: usize = 4;
 
 /// A value being checked, with what its checks share: each part is made when first needed.
@@ -80,6 +87,12 @@ impl ValueCheck {
             form,
         }
     }
+
+    fn hash(&self) -> u64 {
+        let mut hasher = AHasher::default();
+        Hash::hash(self, &mut hasher);
+        hasher.finish()
+    }
 }
 
 /// What a check of `value` gave, beside whether that rests on a keyword no checker covers.
@@ -102,28 +115,34 @@ pub(super) enum PastCheck {
     },
 }
 
-/// The values checked lately. Most checks are made once, so an outcome is kept, with a copy of the
-/// value, from the second time on.
+/// The values checked lately. Many runs check none, so the first check makes the tables.
 #[derive(Default)]
-pub(super) struct ValueChecks(RecentResults<ValueCheck, Option<CheckedVerdict>>);
+pub(super) struct ValueChecks(Option<Box<RecentChecks>>);
+
+/// Most checks are made once, and a run makes many, so the first one leaves only a mark. An outcome
+/// is kept, with the schema and the value, from the second one on.
+#[derive(Default)]
+struct RecentChecks {
+    /// Hashes of the checks asked. Two checks that share one are both taken for repeated.
+    marks: RecentResults<u64, (), MARKS_CAPACITY>,
+    verdicts: RecentResults<ValueCheck, CheckedVerdict, VERDICTS_CAPACITY>,
+}
 
 impl ValueChecks {
     pub(super) fn recall(&mut self, check: &ValueCheck, value: &CheckedValue<'_>) -> PastCheck {
-        let size = |check: &ValueCheck, checked: &Option<CheckedVerdict>| {
-            size_of_check(check, checked.as_ref())
-        };
-        match self.0.recall(check.clone(), size) {
+        let checks = self.0.get_or_insert_default();
+        let mark = check.hash();
+        if checks.marks.recall(mark, |_, ()| 1).is_none() {
+            checks.marks.insert(mark, (), 1);
+            return PastCheck::New;
+        }
+        match checks.verdicts.recall(check.clone(), size_of_check) {
             // Different values may share a hash.
-            Some(Some(known)) if *known.value == *value.value => PastCheck::Decided {
+            Some(known) if *known.value == *value.value => PastCheck::Decided {
                 verdict: known.verdict,
                 unchecked: known.unchecked,
             },
-            Some(_) => PastCheck::Repeated,
-            None => {
-                self.0
-                    .insert(check.clone(), None, size_of_check(check, None));
-                PastCheck::New
-            }
+            Some(_) | None => PastCheck::Repeated,
         }
     }
 
@@ -139,15 +158,16 @@ impl ValueChecks {
             verdict,
             unchecked,
         };
-        let size = size_of_check(&check, Some(&checked));
-        self.0.insert(check, Some(checked), size);
+        let size = size_of_check(&check, &checked);
+        self.0
+            .get_or_insert_default()
+            .verdicts
+            .insert(check, checked, size);
     }
 }
 
-fn size_of_check(check: &ValueCheck, checked: Option<&CheckedVerdict>) -> usize {
-    CHECK_OVERHEAD
-        + check.schema.kind().own_entries()
-        + checked.map_or(0, |checked| size_of_value(&checked.value))
+fn size_of_check(check: &ValueCheck, checked: &CheckedVerdict) -> usize {
+    CHECK_OVERHEAD + check.schema.kind().own_entries() + size_of_value(&checked.value)
 }
 
 fn size_of_value(value: &Value) -> usize {
