@@ -435,7 +435,7 @@ fn each_outside(
     let detached = DefinitionMap::new();
     let definitions = ctx.definitions().unwrap_or(&detached);
     let (difference, inexact) = ctx.probe(|| {
-        let negation = negate::negate_if_expressible(rule, definitions, ctx)?;
+        let negation = negate::negate_for_values(rule, definitions, ctx)?;
         Some(within.into_iter().fold(negation, |difference, schema| {
             algebra::intersect(schema, difference, ctx)
         }))

@@ -77,8 +77,7 @@
         }
       }
     },
-    "relation": "narrow",
-    "pending": ["old-new"]
+    "relation": "narrow"
   },
   {
     "description": "recursive: required added",
@@ -163,8 +162,7 @@
         }
       }
     },
-    "relation": "narrow",
-    "pending": ["old-new"]
+    "relation": "narrow"
   },
   {
     "description": "recursive nullable link: leaf narrowed",
@@ -217,8 +215,7 @@
         }
       }
     },
-    "relation": "narrow",
-    "pending": ["old-new"]
+    "relation": "narrow"
   },
   {
     "description": "mutual recursion: leaf narrowed",
@@ -275,8 +272,7 @@
         }
       }
     },
-    "relation": "narrow",
-    "pending": ["old-new"]
+    "relation": "narrow"
   },
   {
     "description": "recursive: ref renamed",

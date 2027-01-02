@@ -63,6 +63,8 @@ enum Resolution<'a> {
 /// or nothing at all.
 #[derive(Clone, Copy)]
 enum Inexpressible {
+    /// Every node without a structural negation keeps it symbolic under `Not`, wherever it sits.
+    KeepEveryNode,
     /// The node keeps its negation symbolic under `Not`, and so does a branch of a union or a
     /// `oneOf` that has no structural negation, whatever its keywords.
     KeepEveryBranch,
@@ -98,6 +100,21 @@ pub(crate) fn negate_if_expressible(
     ctx: &CanonicalizationContext,
 ) -> Option<Schema> {
     negate_with(schema, definitions, Inexpressible::KeepUnderNot, ctx)
+}
+
+/// [`negate_in_place`] for a caller that builds values from the result: only the parts the IR cannot
+/// express stay under `Not`.
+/// ```text
+/// e.g.  {"not": {"type": "object", "properties": {"x": {"const": [1]}}}}
+///       =>  anyOf: [<non-object types>,
+///                   {"type": "object", "required": ["x"], "properties": {"x": {"not": {"const": [1]}}}}]
+/// ```
+pub(super) fn negate_for_values(
+    schema: &Schema,
+    definitions: &DefinitionMap,
+    ctx: &CanonicalizationContext,
+) -> Option<Schema> {
+    negate_with(schema, definitions, Inexpressible::KeepEveryNode, ctx)
 }
 
 /// The negation of a node, where negation has no safe default direction, so every arm is exact or
@@ -195,9 +212,9 @@ pub(crate) fn union_width(schema: &Schema) -> usize {
 /// The exact `Not` re-wrap of a node the walk cannot open, for a walk that accepts one.
 fn keep_under_not(schema: &Schema, walk: &NegationWalk<'_>) -> Option<Schema> {
     match walk.inexpressible {
-        Inexpressible::KeepEveryBranch | Inexpressible::KeepUnderNot => {
-            Some(Schema::new(SchemaKind::Not(schema.clone())))
-        }
+        Inexpressible::KeepEveryNode
+        | Inexpressible::KeepEveryBranch
+        | Inexpressible::KeepUnderNot => Some(Schema::new(SchemaKind::Not(schema.clone()))),
         Inexpressible::Decline => None,
     }
 }
@@ -209,7 +226,7 @@ fn negate_branch(
     ctx: &CanonicalizationContext,
 ) -> Option<Schema> {
     negate_within(branch, walk, ctx).or_else(|| match walk.inexpressible {
-        Inexpressible::KeepEveryBranch => keep_symbolic(branch),
+        Inexpressible::KeepEveryNode | Inexpressible::KeepEveryBranch => keep_symbolic(branch),
         Inexpressible::KeepUnderNot | Inexpressible::Decline => None,
     })
 }
@@ -228,6 +245,25 @@ fn reads_an_in_place_cycle(schema: &Schema, walk: &NegationWalk<'_>) -> bool {
 }
 
 fn negate_within(
+    schema: &Schema,
+    walk: &mut NegationWalk<'_>,
+    ctx: &CanonicalizationContext,
+) -> Option<Schema> {
+    negate_structurally(schema, walk, ctx).or_else(|| match walk.inexpressible {
+        // A negation is no negation's negation.
+        Inexpressible::KeepEveryNode
+            if !matches!(schema.kind(), SchemaKind::Not(_) | SchemaKind::Raw(_)) =>
+        {
+            keep_symbolic(schema)
+        }
+        Inexpressible::KeepEveryNode
+        | Inexpressible::KeepEveryBranch
+        | Inexpressible::KeepUnderNot
+        | Inexpressible::Decline => None,
+    })
+}
+
+fn negate_structurally(
     schema: &Schema,
     walk: &mut NegationWalk<'_>,
     ctx: &CanonicalizationContext,
